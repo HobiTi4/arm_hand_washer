@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """
-Generate URDF + MuJoCo MJCF for: UFactory xArm7 + window-cleaning head
-(squeegee + spray nozzle + RealSense) bolted directly to the flange.
+Generate URDF + MuJoCo MJCF for: UFactory xArm7 + printed squeegee tool.
+
+Tool (STL in mm, ../meshes/tool/):
+    tool.stl       holder: disk bolted to the flange (6 x M6 holes on PCD 50), stem coaxial with
+                   the flange, inclined fork at the far end
+    cronstain.stl  squeegee clamp: sits inside the holder fork (2 x M5, x = +-30 mm); the channel of a
+                   25 cm household squeegee slides into it, the rubber sticks out between the jaws
+The rubber edge ends up ~0.31 m from the flange and is tilted 35 deg from the flange axis.
 
 Arm kinematics / inertias come from the xArm7 URDF (_source_arm_subtree.urdf).
-
-All head dimensions are PLACEHOLDERS for a first prototype built around a ~25 cm
-household squeegee with the handle cut off. Edit HEAD below and re-run:
+Masses and rubber dimensions are PLACEHOLDERS. Edit TOOL below and re-run:
     python3 generate.py
 Outputs:
-    ../urdf/xarm7_window_head.urdf
-    ../mjcf/xarm7_window_head.xml   (robot only, base at origin)
-    ../mjcf/scene_window.xml        (robot on a stand in front of a window)
+    ../urdf/xarm7_tool.urdf
+    ../mjcf/xarm7_tool.xml      (robot only, base at origin)
+    ../mjcf/scene_window.xml    (robot on a stand in front of a window)
+    ros_ws/src/window_washer_description/meshes/tool_assembly.stl   (whole tool, flange frame, metres)
+    ros_ws/src/window_washer_description/config/tool.yaml          (TCP + mass for xarm_ros2 add_other_geometry)
 """
 import os, math
 import numpy as np
@@ -20,29 +26,46 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "_source_arm_subtree.urdf")
 OUT = os.path.dirname(HERE)
+MESH_TOOL = os.path.join(OUT, "meshes", "tool")
+ROS_DESC = os.path.join(OUT, "..", "..", "ros_ws", "src", "window_washer_description")
 
 # --------------------------------------------------------------------------------------
-# Head parameters (flange frame: z points out of the flange, x is along the blade)
+# Tool parameters. STL frame: holder disk normal (out of the tool, towards the flange) is A_STL,
+# the holder ends in a fork (gap y -0.5..15.5 mm) that takes the clamp, the clamp is 100 mm long along STL x.
 # --------------------------------------------------------------------------------------
-HEAD = dict(
-    head_length=0.25,      # flange -> rubber edge [m]
-    blade_width=0.25,      # rubber length [m]
-    blade_tilt_deg=0.0,    # built-in tilt of blade holder about x (0 = straight; arm tilts instead)
-    # masses [kg] (estimates for PETG adapter + cut household squeegee)
-    m_adapter=0.06, m_stem=0.08, m_holder=0.12, m_rubber=0.02, m_nozzle=0.03, m_camera=0.072,
-    # nozzle: on the side of the stem, flat-fan, fan plane along x (blade direction)
-    nozzle_pos=(0.0, 0.035, 0.12), nozzle_tilt_deg=0.0, spray_fan_deg=80.0,
-    # RealSense D4xx-like body on the other side, looking along +z
-    camera_pos=(0.0, -0.045, 0.06),
-    # passive compliance of the blade holder (MJCF only): spring-loaded slide along tool z.
-    # In simulation a rigid holder chatters (stick-slip) while sliding; the spring removes it.
+TOOL = dict(
+    scale=0.001,                          # STL units -> m
+    yaw_deg=0.0,                          # tool rotation about the flange axis (6 bolt positions, 60 deg apart)
+    m_holder=0.15, m_clamp=0.04,          # [kg] PETG with partial infill
+    # both STLs come from one CAD assembly: the clamp (y 0..15) sits in the holder fork (gap y -0.5..15.5),
+    # bolted through the holes at x = +-30, z = 20 - no shift needed
+    clamp_shift_stl=(0.0, 0.0, 0.0),
+    # blade: metal channel + replaceable rubber of a 25 cm household squeegee with the handle removed,
+    # held in the middle by the clamp (clamp STL frame: slot centre y = 7.5, jaws open at z = 0)
+    blade_length=0.250, m_channel=0.07, m_rubber=0.02,
+    channel_thickness=0.006, channel_in_slot=0.010, channel_out=0.008,   # channel: inside the jaws / below them
+    rubber_thickness=0.004, rubber_stickout=0.008,                        # rubber below the channel
+    # passive compliance of the blade (MJCF only): rubber + printed stem bending, as a slide along the tcp z.
+    # A rigid blade chatters (stick-slip) while sliding; the force is estimated from motor currents only,
+    # so the even contact force has to come from this compliance.
     compliance=True, compliance_stiffness=4000.0, compliance_damping=20.0, compliance_range=0.010,
+)
+A_STL = np.array([0.0, 0.574132, 0.818763])  # holder disk normal / stem axis in STL frame (fitted to the disk face)
+TOOL_MESHES = {"tool_holder": "tool.stl", "tool_clamp": "cronstain.stl"}
+# Depth camera. camera_link frame (ROS convention): x along the optical axis, y left, z up.
+# `link` is the arm link it is bolted to (link_base, link1..link7, None = not mounted); `pos` / `rpy` in that link's
+# frame. rpy=None on link7 aims it along the blade (tool_tcp z) with the image horizontal along the blade.
+# Mounted on link6, the wrist before J7: on the housing cap above the J7 axis (J7 axis = link6 +y, through
+# x = 0.076, z = 0), looking along the J7 axis like the tool; it does not turn with J7, the tool turns in its view.
+CAMERA = dict(
+    model="RealSense D435i",
+    size=(0.025, 0.090, 0.025), mass=0.072,       # body along x / y / z [m], [kg]
+    depth_fov_deg=(87.0, 58.0),                   # depth stream, horizontal x vertical
+    depth_range=(0.28, 3.0),                      # usable depth [m]
+    link="link6", pos=(0.076, 0.055, 0.053), rpy=(0.0, 0.0, math.pi / 2),   # 3 mm bracket on the r = 37.5 mm housing
 )
 # Torque limits used instead of the URDF efforts
 TAU_LIMIT = [80, 80, 60, 48, 42, 24, 18]
-# Camera intrinsics (colour / depth)
-COLOR_FY, COLOR_H = 907.18, 720
-DEPTH_FY, DEPTH_H = 385.68, 480
 
 # Scene parameters (world frame, metres)
 SCENE = dict(
@@ -71,69 +94,109 @@ def R2quat(R):
     q[j+1] = (R[j, i]+R[i, j])/s; q[k+1] = (R[k, i]+R[i, k])/s
     return q
 
+def R_to_rpy(R):
+    p = -math.asin(max(-1, min(1, R[2, 0])))
+    if abs(math.cos(p)) > 1e-6:
+        r = math.atan2(R[2, 1], R[2, 2]); y = math.atan2(R[1, 0], R[0, 0])
+    else:
+        r = math.atan2(-R[1, 2], R[1, 1]); y = 0.0
+    return (r, p, y)
+
 def fmt(v, n=6):
     return " ".join(f"{float(x):.{n}g}" for x in v)
 
-def Rx(a):
+def Rz(a):
     c, s = math.cos(a), math.sin(a)
-    return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
 
 # --------------------------------------------------------------------------------------
-# Head geometry as primitives: (name, type, size, pos, R, mass, rgba, part)
-#   box size = full extents; cylinder size = (radius, length), axis along local z
-#   part: 'fixed' (rigid to flange) or 'blade' (moves with optional compliance joint)
+# Tool geometry in the flange frame (z out of the flange)
 # --------------------------------------------------------------------------------------
-def head_parts(h=HEAD):
-    L = h["head_length"]; W = h["blade_width"]
-    rub_out, rub_h = 0.012, 0.022            # rubber sticks out 12 mm below holder
-    hold_h, hold_t = 0.045, 0.026
-    hold_bottom = L - rub_out                # holder lower face
-    stem_top = 0.012
-    stem_bottom = hold_bottom - hold_h + 0.005
-    tilt = Rx(math.radians(h["blade_tilt_deg"]))
-    pivot = np.array([0, 0, stem_bottom])
-    def blade_pose(p):                       # apply built-in tilt about pivot
-        return pivot + tilt @ (np.array(p) - pivot), tilt
-    parts = []
-    I3 = np.eye(3)
-    parts.append(("adapter", "cylinder", (0.0375, 0.012), np.array([0, 0, 0.006]), I3, h["m_adapter"], (0.85, 0.55, 0.15, 1), "fixed"))
-    parts.append(("stem", "box", (0.035, 0.025, stem_bottom - stem_top), np.array([0, 0, (stem_top+stem_bottom)/2]), I3, h["m_stem"], (0.85, 0.55, 0.15, 1), "fixed"))
-    p, R = blade_pose([0, 0, hold_bottom - hold_h/2])
-    parts.append(("holder", "box", (W + 0.01, hold_t, hold_h), p, R, h["m_holder"], (0.08, 0.08, 0.1, 1), "blade"))
-    p, R = blade_pose([0, 0, L - rub_h/2])
-    parts.append(("rubber", "box", (W, 0.004, rub_h), p, R, h["m_rubber"], (0.15, 0.25, 0.85, 1), "blade"))
-    npos = np.array(h["nozzle_pos"]); nR = Rx(-math.radians(h["nozzle_tilt_deg"]))
-    parts.append(("nozzle", "cylinder", (0.008, 0.03), npos, nR, h["m_nozzle"], (0.7, 0.7, 0.75, 1), "fixed"))
-    parts.append(("nozzle_bracket", "box", (0.02, 0.025, 0.02), np.array([0, 0.0225, npos[2]]), I3, 0.0, (0.85, 0.55, 0.15, 1), "fixed"))
-    parts.append(("camera", "box", (0.09, 0.025, 0.025), np.array(h["camera_pos"]), I3, h["m_camera"], (0.2, 0.2, 0.22, 1), "fixed"))
-    # frames
-    tcp_p, tcp_R = blade_pose([0, 0, L])
-    nozzle_tip = npos + nR @ np.array([0, 0, 0.015])
-    frames = dict(
-        blade_tcp=(tcp_p, tcp_R),                     # centre of rubber edge; x along blade, z out of tool (into glass)
-        nozzle_tip=(nozzle_tip, nR),                  # z = spray direction, x = fan width direction
-        head_camera=(np.array(h["camera_pos"]) + np.array([0, 0, 0.0125]), I3),  # optical axis +z
-    )
-    return parts, frames
+def load_stl(path):
+    """Binary STL -> (n, 3, 3) triangles."""
+    d = open(path, "rb").read()
+    n = int.from_bytes(d[80:84], "little")
+    rec = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    return np.frombuffer(d[84:84 + 50 * n], dtype=rec)["v"].astype(float)
+
+def mesh_inertia(tri, mass):
+    """COM and inertia tensor about the COM of a closed triangle mesh with uniform density."""
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    v6 = np.einsum("ij,ij->i", a, np.cross(b, c))            # 6 * signed tetra volume (origin, a, b, c)
+    vol = v6.sum() / 6
+    com = ((a + b + c) * (v6 / 24 / vol)[:, None]).sum(0)
+    s = a + b + c
+    # int x x^T dV over a tetra with one vertex at the origin: V/20 * (aa^T + bb^T + cc^T + ss^T)
+    M = sum(np.einsum("i,ij,ik->jk", v6 / 120 / vol * mass, p, p) for p in (a, b, c, s))
+    Mc = M - mass * np.outer(com, com)
+    return com, np.trace(Mc) * np.eye(3) - Mc
 
 def box_inertia(m, s):
     a, b, c = s
     return m/12*np.diag([b*b+c*c, a*a+c*c, a*a+b*b])
 
-def cyl_inertia(m, r, l):
-    return np.diag([m*(3*r*r+l*l)/12, m*(3*r*r+l*l)/12, m*r*r/2])
-
 def combine(parts):
-    M = sum(p[5] for p in parts)
-    com = sum(p[5]*p[3] for p in parts) / M
-    I = np.zeros((3, 3))
-    for name, t, s, pos, R, m, *_ in parts:
-        if m <= 0: continue
-        Ic = box_inertia(m, s) if t == "box" else cyl_inertia(m, *s)
-        Ic = R @ Ic @ R.T
-        d = pos - com
-        I += Ic + m*(np.dot(d, d)*np.eye(3) - np.outer(d, d))
+    """parts: (mass, com, inertia about com) in one frame -> total mass, com, inertia about com."""
+    M = sum(m for m, _, _ in parts)
+    com = sum(m * c for m, c, _ in parts) / M
+    I = sum(Ic + m * (np.dot(c - com, c - com) * np.eye(3) - np.outer(c - com, c - com)) for m, c, Ic in parts)
     return M, com, I
+
+def tool_geometry(t=TOOL):
+    """Everything of the tool in the flange frame [m]:
+    visuals  [(mesh, pos, R, rgba)]                 STL mesh placements (meshes stay in mm, scaled on load)
+    cols     [(name, type, size, pos, R, part)]     collision primitives; box size = full extents,
+                                                    cylinder size = (radius, length); part 'fixed' | 'blade'
+    fixed / blade  (mass, com, inertia)             inertials of the rigid tool and the (compliant) rubber
+    tcp      (pos, R)                               centre of the rubber edge; x along the blade, z into the glass
+    """
+    k = t["scale"]
+    holder = load_stl(os.path.join(MESH_TOOL, TOOL_MESHES["tool_holder"]))
+    v = holder.reshape(-1, 3)
+    face = v[v @ A_STL > (v @ A_STL).max() - 0.3].mean(0)    # centre of the disk face that touches the flange
+    # STL -> flange: z_f = -A_STL (the tool grows out of the flange), x_f = STL x (along the blade)
+    x_f = np.array([1.0, 0, 0]); z_f = -A_STL
+    R = Rz(math.radians(t["yaw_deg"])) @ np.vstack([x_f, np.cross(z_f, x_f), z_f])
+    to_f = lambda p_stl: R @ (np.asarray(p_stl, float) - face) * k     # point, STL mm -> flange m
+    shift = np.array(t["clamp_shift_stl"], float)
+    clamp = load_stl(os.path.join(MESH_TOOL, TOOL_MESHES["tool_clamp"])) + shift
+
+    visuals = [("tool_holder", to_f([0, 0, 0]), R, (0.85, 0.55, 0.15, 1)),
+               ("tool_clamp", to_f(shift), R, (0.3, 0.3, 0.33, 1))]
+    fixed = []
+    for tri, m in ((holder, t["m_holder"]), (clamp, t["m_clamp"])):
+        com, I = mesh_inertia((tri - face) * k, m)
+        fixed.append((m, R @ com, R @ I @ R.T))
+
+    def box(name, lo, hi, part="fixed"):                     # axis-aligned box in STL frame [mm]
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        return (name, "box", tuple((hi - lo) * k), to_f((lo + hi) / 2), R, part)
+    I3 = np.eye(3)
+    cols = [("disk", "cylinder", (0.0315, 0.030), np.array([0, 0, 0.015]), I3, "fixed"),
+            ("stem", "cylinder", (0.020, 0.170), np.array([0, 0, 0.030 + 0.085]), I3, "fixed"),
+            box("plate", (-37.5, -5.0, 13.8), (38.1, 18.5, 56.7)),
+            box("base", (-25.0, -5.0, 54.0), (25.0, 53.0, 94.0)),
+            box("clamp", shift + (-50, 0, 0), shift + (50, 15, 35))]
+    # blade (y = 7.5 in the clamp): channel from channel_in_slot inside the jaws to channel_out below them, rubber below
+    L, ct, ci, co, rt, ro = (t[n] / k for n in ("blade_length", "channel_thickness", "channel_in_slot", "channel_out",
+                                                 "rubber_thickness", "rubber_stickout"))
+    cols += [box("channel", shift + (-L/2, 7.5 - ct/2, -co), shift + (L/2, 7.5 + ct/2, ci), "blade"),
+             box("rubber", shift + (-L/2, 7.5 - rt/2, -co - ro), shift + (L/2, 7.5 + rt/2, -co), "blade")]
+    blade = combine([(m, c[3], R @ box_inertia(m, c[2]) @ R.T) for m, c in zip((t["m_channel"], t["m_rubber"]), cols[-2:], strict=True)])
+    # tcp: centre of the rubber edge; z = direction the rubber sticks out (-z of the clamp), x along the blade
+    tcp_z = R @ np.array([0, 0, -1.0]); tcp_x = R @ np.array([1.0, 0, 0])
+    tcp = (to_f(shift + (0, 7.5, -co - ro)), np.column_stack([tcp_x, np.cross(tcp_z, tcp_x), tcp_z]))
+    return dict(visuals=visuals, cols=cols, fixed=combine(fixed), blade=blade, tcp=tcp)
+
+def camera_pose(c=CAMERA):
+    """camera_link position and orientation in the frame of c["link"]."""
+    if c["rpy"] is not None:
+        return np.asarray(c["pos"], float), rpy2R(*c["rpy"])
+    if c["link"] != "link7":
+        raise ValueError("rpy=None (aim along the blade) only works for a camera on link7")
+    x = tool_geometry()["tcp"][1][:, 2]           # along the blade direction
+    y = np.array([1.0, 0, 0])                     # flange x = along the blade edge
+    return np.asarray(c["pos"], float), np.column_stack([x, y, np.cross(x, y)])
 
 # --------------------------------------------------------------------------------------
 # Read arm chain from the xArm7 URDF (link_base .. link7)
@@ -153,11 +216,17 @@ def origin(e):
     return (np.array([float(v) for v in o.get("xyz", "0 0 0").split()]),
             np.array([float(v) for v in o.get("rpy", "0 0 0").split()]))
 
+def urdf_inertial(link, mass, com, I):
+    inert = ET.SubElement(link, "inertial")
+    ET.SubElement(inert, "origin", xyz=fmt(com), rpy="0 0 0")
+    ET.SubElement(inert, "mass", value=f"{mass:.4f}")
+    ET.SubElement(inert, "inertia", ixx=f"{I[0,0]:.6e}", ixy=f"{I[0,1]:.6e}", ixz=f"{I[0,2]:.6e}",
+                  iyy=f"{I[1,1]:.6e}", iyz=f"{I[1,2]:.6e}", izz=f"{I[2,2]:.6e}")
+
 # --------------------------------------------------------------------------------------
-def write_urdf():
+def write_urdf(c=CAMERA):
     root, links, joints = read_arm()
-    robot = ET.Element("robot", name="xarm7_window_head")
-    ET.SubElement(robot, "material", name="head_orange").append(ET.Element("color", rgba="0.85 0.55 0.15 1"))
+    robot = ET.Element("robot", name="xarm7_tool")
     # the arm visuals reference these by name only; declare them so the URDF is standalone
     ET.SubElement(robot, "material", name="White").append(ET.Element("color", rgba="1 1 1 1"))
     ET.SubElement(robot, "material", name="Silver").append(ET.Element("color", rgba="0.753 0.753 0.753 1"))
@@ -175,49 +244,58 @@ def write_urdf():
     ET.SubElement(j, "parent", link="link7"); ET.SubElement(j, "child", link="link_eef")
     ET.SubElement(j, "origin", xyz="0 0 0", rpy="0 0 0")
 
-    parts, frames = head_parts()
-    M, com, I = combine(parts)
-    head = ET.SubElement(robot, "link", name="window_head")
-    inert = ET.SubElement(head, "inertial")
-    ET.SubElement(inert, "origin", xyz=fmt(com), rpy="0 0 0")
-    ET.SubElement(inert, "mass", value=f"{M:.4f}")
-    ET.SubElement(inert, "inertia", ixx=f"{I[0,0]:.6e}", ixy=f"{I[0,1]:.6e}", ixz=f"{I[0,2]:.6e}",
-                  iyy=f"{I[1,1]:.6e}", iyz=f"{I[1,2]:.6e}", izz=f"{I[2,2]:.6e}")
-    for name, t, s, pos, R, m, rgba, _ in parts:
-        r, p, y = R_to_rpy(R)
-        for tag in ("visual", "collision"):
-            e = ET.SubElement(head, tag, name=f"{name}_{tag}")
-            ET.SubElement(e, "origin", xyz=fmt(pos), rpy=fmt((r, p, y)))
+    T = tool_geometry()
+    tool = ET.SubElement(robot, "link", name="tool")
+    urdf_inertial(tool, *combine([T["fixed"][:3], T["blade"]]))
+    for name, pos, R, rgba in T["visuals"]:
+        e = ET.SubElement(tool, "visual", name=f"{name}_visual")
+        ET.SubElement(e, "origin", xyz=fmt(pos), rpy=fmt(R_to_rpy(R)))
+        ET.SubElement(ET.SubElement(e, "geometry"), "mesh", filename=f"../meshes/tool/{TOOL_MESHES[name]}",
+                      scale=fmt([TOOL["scale"]] * 3))
+        ET.SubElement(ET.SubElement(e, "material", name=f"{name}_mat"), "color", rgba=fmt(rgba))
+    for name, t, s, pos, R, part in T["cols"]:
+        tags = ("visual", "collision") if part == "blade" else ("collision",)
+        for tag in tags:
+            e = ET.SubElement(tool, tag, name=f"{name}_{tag}")
+            ET.SubElement(e, "origin", xyz=fmt(pos), rpy=fmt(R_to_rpy(R)))
             g = ET.SubElement(e, "geometry")
             if t == "box": ET.SubElement(g, "box", size=fmt(s))
             else: ET.SubElement(g, "cylinder", radius=f"{s[0]}", length=f"{s[1]}")
             if tag == "visual":
-                mat = ET.SubElement(e, "material", name=f"{name}_mat")
-                ET.SubElement(mat, "color", rgba=fmt(rgba))
-    j = ET.SubElement(robot, "joint", name="window_head_joint", type="fixed")
-    ET.SubElement(j, "parent", link="link_eef"); ET.SubElement(j, "child", link="window_head")
+                rgba = "0.1 0.1 0.12 1" if name == "rubber" else "0.75 0.75 0.78 1"
+                ET.SubElement(ET.SubElement(e, "material", name=f"{name}_mat"), "color", rgba=rgba)
+    j = ET.SubElement(robot, "joint", name="tool_joint", type="fixed")
+    ET.SubElement(j, "parent", link="link_eef"); ET.SubElement(j, "child", link="tool")
     ET.SubElement(j, "origin", xyz="0 0 0", rpy="0 0 0")
-    for fname, (p, R) in frames.items():
-        ET.SubElement(robot, "link", name=fname)
-        j = ET.SubElement(robot, "joint", name=f"{fname}_joint", type="fixed")
-        ET.SubElement(j, "parent", link="window_head"); ET.SubElement(j, "child", link=fname)
-        ET.SubElement(j, "origin", xyz=fmt(p), rpy=fmt(R_to_rpy(R)))
+    p, R = T["tcp"]
+    ET.SubElement(robot, "link", name="tool_tcp")
+    j = ET.SubElement(robot, "joint", name="tool_tcp_joint", type="fixed")
+    ET.SubElement(j, "parent", link="tool"); ET.SubElement(j, "child", link="tool_tcp")
+    ET.SubElement(j, "origin", xyz=fmt(p), rpy=fmt(R_to_rpy(R)))
+    if c["link"]:
+        cam = ET.SubElement(robot, "link", name="camera_link")
+        urdf_inertial(cam, c["mass"], np.zeros(3), box_inertia(c["mass"], c["size"]))
+        for tag in ("visual", "collision"):
+            e = ET.SubElement(cam, tag, name=f"camera_{tag}")
+            ET.SubElement(e, "origin", xyz="0 0 0", rpy="0 0 0")
+            ET.SubElement(ET.SubElement(e, "geometry"), "box", size=fmt(c["size"]))
+        j = ET.SubElement(robot, "joint", name="camera_joint", type="fixed")
+        ET.SubElement(j, "parent", link=c["link"]); ET.SubElement(j, "child", link="camera_link")
+        cp, cR = camera_pose(c)
+        ET.SubElement(j, "origin", xyz=fmt(cp), rpy=fmt(R_to_rpy(cR)))
+        # optical frame: z along the optical axis, x right, y down
+        ET.SubElement(robot, "link", name="camera_depth_optical_frame")
+        j = ET.SubElement(robot, "joint", name="camera_depth_optical_joint", type="fixed")
+        ET.SubElement(j, "parent", link="camera_link"); ET.SubElement(j, "child", link="camera_depth_optical_frame")
+        ET.SubElement(j, "origin", xyz="0 0 0", rpy=fmt((-math.pi / 2, 0, -math.pi / 2)))
     ET.indent(robot)
-    path = os.path.join(OUT, "urdf", "xarm7_window_head.urdf")
+    path = os.path.join(OUT, "urdf", "xarm7_tool.urdf")
     with open(path, "w") as f:
-        f.write('<?xml version="1.0"?>\n<!-- Generated by scripts/generate.py: xArm7 with a\n'
-                '     window-cleaning head (squeegee + spray nozzle + camera) on the flange.\n'
-                '     Head inertia is an estimate from primitives. Effort = ArmTorqueLimit. -->\n')
+        f.write('<?xml version="1.0"?>\n<!-- Generated by scripts/generate.py: xArm7 with the printed squeegee\n'
+                '     tool (holder + clamp + rubber) on the flange. Tool masses are placeholders,\n'
+                '     inertia from the meshes. Effort = ArmTorqueLimit. -->\n')
         f.write(ET.tostring(robot, encoding="unicode"))
-    return path, M, com, I
-
-def R_to_rpy(R):
-    p = -math.asin(max(-1, min(1, R[2, 0])))
-    if abs(math.cos(p)) > 1e-6:
-        r = math.atan2(R[2, 1], R[2, 2]); y = math.atan2(R[1, 0], R[0, 0])
-    else:
-        r = math.atan2(-R[1, 2], R[1, 1]); y = 0.0
-    return (r, p, y)
+    return path
 
 # --------------------------------------------------------------------------------------
 def mj_geom(parent, t, s, pos, R, rgba, name=None, **kw):
@@ -227,7 +305,22 @@ def mj_geom(parent, t, s, pos, R, rgba, name=None, **kw):
     a.update(kw)
     return ET.SubElement(parent, "geom", **a)
 
-def build_robot(parent_body, assets_added, h=HEAD):
+def mj_inertial(body, mass, com, I):
+    ET.SubElement(body, "inertial", pos=fmt(com), mass=f"{mass:.4f}",
+                  fullinertia=fmt([I[0, 0], I[1, 1], I[2, 2], I[0, 1], I[0, 2], I[1, 2]]))
+
+def add_camera(body, c=CAMERA):
+    cp, cR = camera_pose(c)
+    cam = ET.SubElement(body, "body", name="camera_link", pos=fmt(cp), quat=fmt(R2quat(cR)))
+    mj_inertial(cam, c["mass"], np.zeros(3), box_inertia(c["mass"], c["size"]))
+    mj_geom(cam, "box", c["size"], np.zeros(3), np.eye(3), (0.15, 0.15, 0.18, 1), name="camera_body",
+            **{"class": "arm_col"}, group="1")
+    ET.SubElement(cam, "site", name="camera_link", size="0.005", rgba="0 0.6 1 1")
+    # MuJoCo cameras look along their -z with y up: -z = camera x, y = camera z
+    R = np.column_stack([[0, -1, 0], [0, 0, 1], [-1, 0, 0]])
+    ET.SubElement(cam, "camera", name="depth_camera", pos="0 0 0", quat=fmt(R2quat(R)), fovy=f"{c['depth_fov_deg'][1]:g}")
+
+def build_robot(parent_body, t=TOOL, c=CAMERA):
     root, links, joints = read_arm()
     def add_link(body, ln):
         l = links[ln]
@@ -253,6 +346,8 @@ def build_robot(parent_body, assets_added, h=HEAD):
                 ET.SubElement(body, "geom", type="sphere", size=g.get("radius"), pos=fmt(p), **{"class": "arm_col"})
     base = ET.SubElement(parent_body, "body", name="link_base")
     add_link(base, "link_base")
+    if c["link"] == "link_base":
+        add_camera(base, c)
     body = base
     for i, jn in enumerate(ARM_JOINTS):
         j = joints[jn]; p, rpy = origin(j)
@@ -261,58 +356,52 @@ def build_robot(parent_body, assets_added, h=HEAD):
         ET.SubElement(child, "joint", name=jn, axis="0 0 1", range=f"{lim.get('lower')} {lim.get('upper')}",
                       damping=dyn.get("damping") if dyn is not None else "1", armature="0.05")
         add_link(child, j.find("child").get("link"))
+        if c["link"] == j.find("child").get("link"):
+            add_camera(child, c)
         body = child
-    # ---- head on the flange (link7) ----
-    parts, frames = head_parts(h)
-    head = ET.SubElement(body, "body", name="window_head")
-    ET.SubElement(head, "site", name="ft_sensor", pos="0 0 0", size="0.01", rgba="1 0 0 0.3")
-    fixed = [p for p in parts if p[7] == "fixed"]; blade = [p for p in parts if p[7] == "blade"]
-    M, com, I = combine(fixed)
-    ET.SubElement(head, "inertial", pos=fmt(com), mass=f"{M:.4f}",
-                  fullinertia=fmt([I[0,0], I[1,1], I[2,2], I[0,1], I[0,2], I[1,2]]))
-    for name, t, s, pos, R, m, rgba, _ in fixed:
-        mj_geom(head, t, s, pos, R, rgba, name=f"head_{name}", **{"class": "head_col"})
-    bl = ET.SubElement(head, "body", name="blade_holder")
-    if h["compliance"]:
-        # slide along the blade normal (the tilted z of the blade frame), not the head-frame z
-        ET.SubElement(bl, "joint", name="blade_compliance", type="slide", axis=fmt(frames["blade_tcp"][1][:, 2] + 0.0),
-                      range=f"{-h['compliance_range']} {h['compliance_range']}",
-                      stiffness=str(h["compliance_stiffness"]), damping=str(h["compliance_damping"]), springref="0")
-    Mb, comb, Ib = combine(blade)
-    ET.SubElement(bl, "inertial", pos=fmt(comb), mass=f"{Mb:.4f}",
-                  fullinertia=fmt([Ib[0,0], Ib[1,1], Ib[2,2], Ib[0,1], Ib[0,2], Ib[1,2]]))
-    for name, t, s, pos, R, m, rgba, _ in blade:
-        kw = {"class": "rubber"} if name == "rubber" else {"class": "head_col"}
-        mj_geom(bl, t, s, pos, R, rgba, name=f"head_{name}", **kw)
-    p, R = frames["blade_tcp"]
-    ET.SubElement(bl, "site", name="blade_tcp", pos=fmt(p), quat=fmt(R2quat(R)), size="0.006", rgba="0 1 0 1")
-    p, R = frames["nozzle_tip"]
-    ET.SubElement(head, "site", name="nozzle_tip", pos=fmt(p), quat=fmt(R2quat(R)), size="0.005", rgba="0 0.8 1 1")
-    p, R = frames["head_camera"]
-    # MuJoCo cameras look along their -z; flip about x so they look along the tool's +z
-    Rc = R @ Rx(math.pi)
-    ET.SubElement(head, "camera", name="head_color", pos=fmt(p + np.array([-0.0365 + 0.045, 0, 0])),
-                  quat=fmt(R2quat(Rc)), fovy=f"{math.degrees(2*math.atan(COLOR_H/2/COLOR_FY)):.2f}")
-    ET.SubElement(head, "camera", name="head_depth", pos=fmt(p + np.array([-0.0215 + 0.045, 0, 0])),
-                  quat=fmt(R2quat(Rc)), fovy=f"{math.degrees(2*math.atan(DEPTH_H/2/DEPTH_FY)):.2f}")
+    # ---- tool on the flange (link7) ----
+    T = tool_geometry(t)
+    tool = ET.SubElement(body, "body", name="tool")
+    ET.SubElement(tool, "site", name="ft_sensor", pos="0 0 0", size="0.01", rgba="1 0 0 0.3")
+    mj_inertial(tool, *T["fixed"])
+    for name, pos, R, rgba in T["visuals"]:
+        ET.SubElement(tool, "geom", type="mesh", mesh=name, pos=fmt(pos), quat=fmt(R2quat(R)), rgba=fmt(rgba), **{"class": "visual"})
+    for name, typ, s, pos, R, part in T["cols"]:
+        if part == "fixed":
+            mj_geom(tool, typ, s, pos, R, (0.85, 0.55, 0.15, 0.0), name=f"tool_{name}", **{"class": "tool_col"})
+    blade = ET.SubElement(tool, "body", name="blade")
+    p, R = T["tcp"]
+    if t["compliance"]:
+        ET.SubElement(blade, "joint", name="blade_compliance", type="slide", axis=fmt(R[:, 2] + 0.0),
+                      range=f"{-t['compliance_range']} {t['compliance_range']}",
+                      stiffness=str(t["compliance_stiffness"]), damping=str(t["compliance_damping"]), springref="0")
+    mj_inertial(blade, *T["blade"])
+    for name, typ, s, pos, Rg, part in T["cols"]:
+        if part == "blade" and name == "rubber":
+            mj_geom(blade, typ, s, pos, Rg, (0.1, 0.1, 0.12, 1), name=f"tool_{name}", **{"class": "rubber"})
+        elif part == "blade":   # metal channel: visible, collides like the rest of the tool
+            mj_geom(blade, typ, s, pos, Rg, (0.75, 0.75, 0.78, 1), name=f"tool_{name}", **{"class": "tool_col"}, group="1")
+    ET.SubElement(blade, "site", name="tool_tcp", pos=fmt(p), quat=fmt(R2quat(R)), size="0.006", rgba="0 1 0 1")
 
-def mj_root(name, h=HEAD):
+def mj_root(name):
     mj = ET.Element("mujoco", model=name)
-    ET.SubElement(mj, "compiler", angle="radian", meshdir="../meshes/xarm7/visual", autolimits="true",
+    ET.SubElement(mj, "compiler", angle="radian", meshdir="../meshes", autolimits="true",
                   balanceinertia="true")  # link4 inertia violates A+B>=C slightly
     ET.SubElement(mj, "option", timestep="0.001", integrator="implicitfast", cone="elliptic")
     d = ET.SubElement(mj, "default")
     dv = ET.SubElement(d, "default", **{"class": "visual"}); ET.SubElement(dv, "geom", contype="0", conaffinity="0", group="2", rgba="0.9 0.9 0.92 1")
     # robot geoms collide with the world, not with each other (self-collision is left to the planner)
     da = ET.SubElement(d, "default", **{"class": "arm_col"}); ET.SubElement(da, "geom", contype="1", conaffinity="0", group="3")
-    dh = ET.SubElement(d, "default", **{"class": "head_col"}); ET.SubElement(dh, "geom", contype="1", conaffinity="0", group="1", friction="0.6 0.005 0.0001")
-    # rubber: soft contact (time-const 10 ms, damping ratio 1) and low friction (wet glass)
+    dt = ET.SubElement(d, "default", **{"class": "tool_col"}); ET.SubElement(dt, "geom", contype="1", conaffinity="0", group="3", friction="0.6 0.005 0.0001")
+    # rubber: soft contact (time-const 40 ms, damping ratio 1) and low friction (wet glass)
     dr = ET.SubElement(d, "default", **{"class": "rubber"}); ET.SubElement(dr, "geom", contype="1", conaffinity="0", group="1",
                                                                              friction="0.35 0.005 0.0001", solref="0.04 1", solimp="0.9 0.95 0.002", condim="3")
     dw = ET.SubElement(d, "default", **{"class": "world"}); ET.SubElement(dw, "geom", contype="0", conaffinity="1", group="0")
     asset = ET.SubElement(mj, "asset")
     for f in sorted(os.listdir(os.path.join(OUT, "meshes/xarm7/visual"))):
-        ET.SubElement(asset, "mesh", name=os.path.splitext(f)[0], file=f)
+        ET.SubElement(asset, "mesh", name=os.path.splitext(f)[0], file=f"xarm7/visual/{f}")
+    for name, f in TOOL_MESHES.items():
+        ET.SubElement(asset, "mesh", name=name, file=f"tool/{f}", scale=fmt([TOOL["scale"]] * 3))
     return mj, asset
 
 def add_actuators_sensors(mj):
@@ -322,19 +411,19 @@ def add_actuators_sensors(mj):
     sen = ET.SubElement(mj, "sensor")
     ET.SubElement(sen, "force", name="ft_force", site="ft_sensor")
     ET.SubElement(sen, "torque", name="ft_torque", site="ft_sensor")
-    ET.SubElement(sen, "framepos", name="blade_pos", objtype="site", objname="blade_tcp")
+    ET.SubElement(sen, "framepos", name="tcp_pos", objtype="site", objname="tool_tcp")
 
 def write_mjcf_robot():
-    mj, _ = mj_root("xarm7_window_head")
+    mj, _ = mj_root("xarm7_tool")
     wb = ET.SubElement(mj, "worldbody")
-    build_robot(wb, None)
+    build_robot(wb)
     add_actuators_sensors(mj)
     ET.indent(mj)
-    path = os.path.join(OUT, "mjcf", "xarm7_window_head.xml")
+    path = os.path.join(OUT, "mjcf", "xarm7_tool.xml")
     open(path, "w").write("<!-- Generated by scripts/generate.py -->\n" + ET.tostring(mj, encoding="unicode"))
     return path
 
-def write_mjcf_scene(s=SCENE, h=HEAD, fname="scene_window.xml"):
+def build_scene(s=SCENE, t=TOOL, c=CAMERA):
     mj, asset = mj_root("xarm7_window_scene")
     ET.SubElement(asset, "texture", name="grid", type="2d", builtin="checker", rgb1="0.25 0.27 0.3", rgb2="0.3 0.32 0.35", width="512", height="512")
     ET.SubElement(asset, "material", name="grid", texture="grid", texrepeat="8 8")
@@ -346,9 +435,9 @@ def write_mjcf_scene(s=SCENE, h=HEAD, fname="scene_window.xml"):
     ET.SubElement(wb, "geom", name="stand", type="box", size=f"0.15 0.15 {bz/2:.4f}", pos=f"{bx} {by} {bz/2:.4f}", rgba="0.35 0.35 0.4 1", **{"class": "world"})
     # window: glass surface at x = glass_x (facing the robot), frame around it, sill below
     gx, gw, gh, gb, fw, fd = s["glass_x"], s["glass_w"], s["glass_h"], s["glass_bottom"], s["frame_w"], s["frame_depth"]
-    t = 0.006; zc = gb + gh/2
+    th = 0.006; zc = gb + gh/2
     win = ET.SubElement(wb, "body", name="window", pos=f"{bx + gx:.4f} {by} 0")
-    ET.SubElement(win, "geom", name="glass", type="box", size=f"{t/2} {gw/2} {gh/2}", pos=f"{t/2} 0 {zc}",
+    ET.SubElement(win, "geom", name="glass", type="box", size=f"{th/2} {gw/2} {gh/2}", pos=f"{th/2} 0 {zc}",
                   rgba="0.6 0.8 0.95 0.35", friction="0.35 0.005 0.0001", **{"class": "world"})
     # frame protrudes 15 mm towards the robot (realistic lip the blade must not hit)
     lip = 0.015
@@ -362,18 +451,79 @@ def write_mjcf_scene(s=SCENE, h=HEAD, fname="scene_window.xml"):
                   pos=f"{-lip - 0.12 + fd:.4f} 0 {gb - fw - 0.015:.4f}", rgba="0.85 0.85 0.85 1", **{"class": "world"})
     ET.SubElement(win, "site", name="glass_center", pos=f"0 0 {zc}", size="0.01", rgba="1 1 0 1")
     mount = ET.SubElement(wb, "body", name="arm_mount", pos=f"{bx} {by} {bz}")
-    build_robot(mount, None, h)
+    build_robot(mount, t, c)
     add_actuators_sensors(mj)
+    return mj
+
+def write_mjcf_scene(s=SCENE, t=TOOL, c=CAMERA, fname="scene_window.xml"):
+    mj = build_scene(s, t, c)
     ET.indent(mj)
     path = os.path.join(OUT, "mjcf", fname)
     open(path, "w").write("<!-- Generated by scripts/generate.py -->\n" + ET.tostring(mj, encoding="unicode"))
     return path
 
+# --------------------------------------------------------------------------------------
+# ROS: one tool mesh in the flange frame (metres) + TCP for xarm_ros2 `add_other_geometry`
+# --------------------------------------------------------------------------------------
+def box_triangles(size, pos, R):
+    """(12, 3, 3) triangles of a box with full extents `size`, centre `pos`, orientation `R`."""
+    c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * np.asarray(size) / 2
+    v = c @ R.T + pos
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    return np.array([[v[a], v[b], v[c_]] for a, b, c_, d in quads for a, b, c_ in ((a, b, c_), (a, c_, d))])
+
+def write_stl(path, tri):
+    rec = np.zeros(len(tri), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    rec["n"] = n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)
+    rec["v"] = tri
+    with open(path, "wb") as f:
+        f.write(b"window_washer tool assembly, flange frame, metres".ljust(80, b" "))
+        f.write(np.uint32(len(tri)).tobytes())
+        f.write(rec.tobytes())
+
+def write_ros_tool(t=TOOL, c=CAMERA):
+    T = tool_geometry(t)
+    k = t["scale"]
+    tris = [pos + load_stl(os.path.join(MESH_TOOL, TOOL_MESHES[name])) * k @ R.T for name, pos, R, _ in T["visuals"]]
+    tris += [box_triangles(s, pos, R) for _, typ, s, pos, R, part in T["cols"] if part == "blade"]
+    parts = [T["fixed"], T["blade"]]
+    on_flange = c["link"] == "link7"              # then the camera is part of the payload and of the tool mesh
+    if on_flange:
+        cp, cR = camera_pose(c)
+        tris.append(box_triangles(c["size"], cp, cR))
+        parts.append((c["mass"], cp, cR @ box_inertia(c["mass"], c["size"]) @ cR.T))
+    os.makedirs(os.path.join(ROS_DESC, "meshes"), exist_ok=True)
+    os.makedirs(os.path.join(ROS_DESC, "config"), exist_ok=True)
+    mesh = os.path.normpath(os.path.join(ROS_DESC, "meshes", "tool_assembly.stl"))
+    write_stl(mesh, np.concatenate(tris))
+    M, com, _ = combine(parts)
+    p, R = T["tcp"]
+    cfg = os.path.normpath(os.path.join(ROS_DESC, "config", "tool.yaml"))
+    with open(cfg, "w") as f:
+        f.write("# Generated by sim/xarm7_window_head/scripts/generate.py - do not edit by hand.\n"
+                "# Tool on the xArm7 flange: mesh origin = flange frame, TCP = centre of the rubber edge\n"
+                "# (x along the blade, z into the glass). Values feed xarm_ros2 `add_other_geometry`.\n"
+                f"mesh: tool_assembly.stl\nmass: {M:.4f}\ncom_xyz: [{', '.join(f'{x:.5f}' for x in com)}]\n"
+                f"tcp_xyz: [{', '.join(f'{x:.5f}' for x in p)}]\ntcp_rpy: [{', '.join(f'{x:.5f}' for x in R_to_rpy(R))}]\n")
+        if c["link"]:
+            cp, cR = camera_pose(c)
+            f.write("# depth camera: camera_link in the frame of camera_parent"
+                    + (" (on the flange: included in mesh and mass above)" if on_flange else "") + "\n"
+                    f"camera_parent: {'link_eef' if on_flange else c['link']}\n"
+                    f"camera_xyz: [{', '.join(f'{x:.5f}' for x in cp)}]\n"
+                    f"camera_rpy: [{', '.join(f'{x:.5f}' for x in R_to_rpy(cR))}]\n")
+    return mesh, cfg
+
 if __name__ == "__main__":
-    u, M, com, I = write_urdf()
+    u = write_urdf()
     r = write_mjcf_robot()
     sc = write_mjcf_scene()
-    sc2 = write_mjcf_scene(h=dict(HEAD, compliance=False), fname="scene_window_rigid.xml")
-    print("wrote", u, r, sc, sc2, sep="\n  ")
-    print(f"head mass {M:.3f} kg, CoM {fmt(com, 4)} m (flange frame)")
-    print("head inertia about CoM [kg m^2]:\n", np.array2string(I, precision=6))
+    ros = write_ros_tool()
+    print("wrote", u, r, sc, *ros, sep="\n  ")
+    T = tool_geometry()
+    M, com, I = combine([T["fixed"], T["blade"]])
+    p, R = T["tcp"]
+    print(f"tool mass {M:.3f} kg, CoM {fmt(com, 4)} m (flange frame)")
+    print(f"tcp {fmt(p, 4)} m, blade direction (tcp z) {fmt(R[:, 2], 3)}, "
+          f"tilt from flange axis {math.degrees(math.acos(R[2, 2])):.1f} deg")
