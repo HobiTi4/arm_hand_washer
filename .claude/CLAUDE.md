@@ -46,3 +46,4 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 ## Git
 - Commit and push only when asked. Don't work directly on `main`; one branch per task.
 - Before committing: tests and lint pass, generated files are regenerated.
+- Every PR shows its result as an image: generate one (e.g. `render_preview.py`, plots) or take a screenshot (RViz, MuJoCo viewer, terminal output). Push images to the orphan branch `pr-pictures` under `<pr-branch>/<name>.png`, never to the PR branch itself, and embed them in the PR description by link: `![name](https://github.com/HobiTi4/arm_hand_washer/blob/pr-pictures/<pr-branch>/<name>.png?raw=true)`. To add images without touching the working tree: `git worktree add ../pr-pictures pr-pictures`, copy the files there, commit and push from that worktree.
