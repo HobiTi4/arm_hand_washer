@@ -1,0 +1,3 @@
+# Constraints for requirements.lock (the Docker image), applied on top of requirements.txt.
+# ROS 2 Jazzy Python packages (cv_bridge, ...) are built against the Ubuntu 24.04 numpy 1.26.
+numpy<2

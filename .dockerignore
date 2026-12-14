@@ -1,0 +1,10 @@
+# Only requirements.lock is copied into the image; keep secrets and bulky local state out of the build context.
+.env
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+ros_ws/build
+ros_ws/install
+ros_ws/log

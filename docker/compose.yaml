@@ -1,19 +1,17 @@
 services:
   ros:
+    # Prebuilt by CI on every merge to main (linux/amd64 + linux/arm64): `docker compose -f docker/compose.yaml pull`.
+    # `docker compose -f docker/compose.yaml build` rebuilds it locally, only needed after changing the Dockerfile.
+    image: ghcr.io/hobiti4/arm_hand_washer-ros:jazzy
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: arm_hand_washer/ros:humble
-    network_mode: host        # DDS і доступ до контролера xArm по Ethernet
+    network_mode: host        # DDS and Ethernet access to the xArm controller
     volumes:
       - ..:/project
-      - /tmp/.X11-unix:/tmp/.X11-unix
-      - /mnt/wslg:/mnt/wslg   # WSLg (RViz у вікні)
+      - /tmp/.X11-unix:/tmp/.X11-unix   # X11 for RViz: WSLg and Linux; on macOS via XQuartz
     environment:
       - DISPLAY
-      - WAYLAND_DISPLAY
-      - XDG_RUNTIME_DIR
-      - PULSE_SERVER
     stdin_open: true
     tty: true
     command: bash
