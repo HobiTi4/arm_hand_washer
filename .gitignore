@@ -7,3 +7,11 @@ __pycache__/
 demo_log.npz
 .pytest_cache/
 .ruff_cache/
+# Claude Code permissions are personal (global ~/.claude/settings.json + local .claude/settings.local.json);
+# settings.json is ignored too, so approvals saved there never reach the repo
+.claude/settings.local.json
+.claude/settings.json
+# colcon
+ros_ws/build/
+ros_ws/install/
+ros_ws/log/
