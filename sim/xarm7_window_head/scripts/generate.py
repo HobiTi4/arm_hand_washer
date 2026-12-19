@@ -58,14 +58,16 @@ TOOL_MESHES = {"tool_adapter": "adapter.stl", "tool_holder": "tool.stl", "tool_c
 # Depth camera. camera_link frame (ROS convention): x along the optical axis, y left, z up.
 # `link` is the arm link it is bolted to (link_base, link1..link7, None = not mounted); `pos` / `rpy` in that link's
 # frame. rpy=None on link7 aims it along the blade (tool_tcp z) with the image horizontal along the blade.
-# Mounted on link6, the wrist before J7: on the housing cap above the J7 axis (J7 axis = link6 +y, through
-# x = 0.076, z = 0), looking along the J7 axis like the tool; it does not turn with J7, the tool turns in its view.
+# Mounted on link7 (turns with the tool), as on the real arm: a bracket on the flange holds it ~92 mm off the
+# flange axis, on the flange -y side (the side of the blade edge), its front ~9 mm past the flange face, looking
+# along the flange axis (flange z) with the image horizontal along the blade (flange x).
 CAMERA = dict(
     model="RealSense D435i",
     size=(0.025, 0.090, 0.025), mass=0.072,       # body along x / y / z [m], [kg]
     depth_fov_deg=(87.0, 58.0),                   # depth stream, horizontal x vertical
     depth_range=(0.28, 3.0),                      # usable depth [m]
-    link="link6", pos=(0.076, 0.055, 0.053), rpy=(0.0, 0.0, math.pi / 2),   # 3 mm bracket on the r = 37.5 mm housing
+    # camera x = flange z, camera y = flange -x, camera z (up) = flange -y
+    link="link7", pos=(0.0, -0.092, 0.009), rpy=(math.pi / 2, -math.pi / 2, 0.0),
 )
 # Torque limits used instead of the URDF efforts
 TAU_LIMIT = [80, 80, 60, 48, 42, 24, 18]

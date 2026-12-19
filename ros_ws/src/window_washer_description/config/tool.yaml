@@ -2,11 +2,11 @@
 # Tool on the xArm7 flange: mesh origin = flange frame, TCP = centre of the rubber edge
 # (x along the blade, z into the glass). Values feed xarm_ros2 `add_other_geometry`.
 mesh: tool_assembly.stl
-mass: 0.4800
-com_xyz: [0.00000, -0.00970, 0.21834]
+mass: 0.5520
+com_xyz: [0.00000, -0.02043, 0.19103]
 tcp_xyz: [-0.00000, -0.04554, 0.43383]
 tcp_rpy: [0.61154, -0.00000, 0.00000]
-# depth camera: camera_link in the frame of camera_parent
-camera_parent: link6
-camera_xyz: [0.07600, 0.05500, 0.05300]
-camera_rpy: [0.00000, 0.00000, 1.57080]
+# depth camera: camera_link in the frame of camera_parent (on the flange: included in mesh and mass above)
+camera_parent: link_eef
+camera_xyz: [0.00000, -0.09200, 0.00900]
+camera_rpy: [1.57080, -1.57080, 0.00000]
