@@ -23,7 +23,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.lock
       # hash-pinned wheels only (no setup scripts run); regenerate with docker/update-lock.sh
-      - run: pip install --only-binary :all: --require-hashes -r requirements-dev.lock
+      - run: "pip install --only-binary :all: --require-hashes -r requirements-dev.lock"
       - run: ruff check .
       - run: pytest
 
