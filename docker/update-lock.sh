@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 owner="$(id -u):$(id -g)"
 
-docker run --rm -v "$PWD":/project -w /project osrf/ros:jazzy-desktop bash -c '
+docker run --rm -v "$PWD":/project -w /project ros:jazzy-ros-base bash -c '
     apt-get update -qq && apt-get install -y -qq python3-venv >/dev/null
     python3 -m venv /tmp/pt && /tmp/pt/bin/pip install -q pip-tools
     /tmp/pt/bin/pip-compile -q --generate-hashes --allow-unsafe --strip-extras \
