@@ -23,6 +23,7 @@ docker compose -f docker/compose.yaml run --rm ros  # оболонка ROS 2, р
 # у контейнері:
 cd /project/ros_ws && colcon build --symlink-install && source install/setup.bash
 ros2 launch window_washer_description fake_moveit.launch.py   # MoveIt + RViz, імітована рука з інструментом
+cd /project && python3 -m pytest && ruff check .              # тести й lint (є в образі)
 ```
 
 Образ збирає CI після кожного злиття в `main`. Локально (`docker compose -f docker/compose.yaml build`) його треба збирати лише після зміни `docker/Dockerfile` або `requirements.lock`.
@@ -36,7 +37,7 @@ ros2 launch window_washer_description fake_moveit.launch.py   # MoveIt + RViz, �
 
 `real_moveit.launch.py robot_ip:=...` **рухає справжню руку**. Його запускає тільки людина біля аварійної кнопки.
 
-## Симуляція й тести без Docker
+## Симуляція й тести без Docker (необов'язково)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
