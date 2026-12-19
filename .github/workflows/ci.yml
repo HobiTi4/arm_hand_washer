@@ -30,9 +30,18 @@ jobs:
   ros:
     name: ROS 2 Jazzy build + tests (Docker)
     runs-on: ubuntu-24.04
+    # packages: write for the build cache in ghcr.io, shared by PR branches and main
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build the ROS image (cached)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -40,8 +49,9 @@ jobs:
           file: docker/Dockerfile
           tags: ${{ env.IMAGE }}:ci
           load: true
-          cache-from: type=gha,scope=amd64
-          cache-to: type=gha,scope=amd64,mode=max
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-amd64
+          # fork PRs get a read-only token: they still read the cache but can't write it
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-amd64,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
       - name: colcon build + test
         run: |
           docker run --rm -u root -v "$PWD":/project -w /project/ros_ws ${{ env.IMAGE }}:ci bash -c '
@@ -84,8 +94,8 @@ jobs:
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,scope=${{ matrix.scope }},mode=max
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.scope }}
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.scope }},mode=max,image-manifest=true,oci-mediatypes=true
       - name: Save the digest
         run: |
           mkdir -p /tmp/digests
