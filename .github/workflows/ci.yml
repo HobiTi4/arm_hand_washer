@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/hobiti4/arm_hand_washer-ros
+  IMAGE: ghcr.io/hobiti4/arm-ros
 
 jobs:
   python:
