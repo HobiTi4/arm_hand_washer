@@ -1,0 +1,4 @@
+- [Language split](pr-descriptions-english.md) — comments/CLAUDE.md/commits/PRs English; READMEs and chat Ukrainian
+- [Infra, not architecture](infra-not-architecture.md) — for setup tasks build tooling only, no node stubs/contracts/process docs
+- [Claude settings stay personal](claude-settings-personal.md) — only global + settings.local.json; never commit .claude/settings.json
+- [claude-sync branch](session-sync-branch.md) — orphan branch syncing local rules + memory between laptops; no transcripts

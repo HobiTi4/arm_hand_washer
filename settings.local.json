@@ -1,0 +1,52 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//home/masar/.claude/**)",
+      "WebSearch",
+      "Skill(update-config)",
+      "Bash(.venv/bin/python *)",
+      "Bash(.venv/bin/pytest *)",
+      "Bash(.venv/bin/pytest)",
+      "Bash(.venv/bin/ruff check *)",
+      "Bash(PYTHONPATH=* .venv/bin/pytest *)",
+      "Bash(PYTHONPATH=* .venv/bin/python *)",
+      "Bash(python3 -)",
+      "Bash(cat MEMORY.md)",
+      "Bash(git check-ignore *)",
+      "Bash(docker compose -f docker/compose.yaml build *)",
+      "Bash(docker compose -f docker/compose.yaml build)",
+      "Bash(docker compose -f docker/compose.yaml pull)",
+      "Bash(docker compose -f docker/compose.yaml config *)",
+      "Bash(docker/update-lock.sh)",
+      "Bash(docker pull *)",
+      "Bash(docker run *)",
+      "Bash(docker rmi *)",
+      "Bash(docker image *)",
+      "Bash(docker system df)",
+      "Bash(wsl.exe -l -v)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git commit *)",
+      "Bash(git reset *)",
+      "Bash(git checkout -- *)",
+      "Bash(git clean *)",
+      "Bash(.venv/bin/pip install *)",
+      "Bash(docker compose -f docker/compose.yaml run *)",
+      "Bash(*realmove*)",
+      "Bash(*robot_ip*)",
+      "Bash(*XArmAPI*)",
+      "Bash(rm -r *)",
+      "Bash(rm -rf *)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Edit(./.env)",
+      "Edit(./.env.*)",
+      "Bash(git push --force-with-lease *)",
+      "Edit(sim/xarm7_window_head/mjcf/**)",
+      "Edit(sim/xarm7_window_head/urdf/**)"
+    ]
+  }
+}
