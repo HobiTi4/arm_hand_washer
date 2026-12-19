@@ -1,7 +1,10 @@
 FROM osrf/ros:jazzy-desktop
 
 # UFactory xarm_ros2, pinned to a commit of its jazzy branch (bump deliberately), with all submodules;
-# MoveIt 2 with its Python bindings; the RealSense ROS driver for the depth camera
+# MoveIt 2 with its Python bindings; the RealSense ROS driver for the depth camera.
+# The xarm_ros2 dependencies are listed explicitly instead of `rosdep install` (all of them are apt packages,
+# nothing comes from pip). After bumping XARM_ROS2_COMMIT, regenerate the list from the output of
+#   rosdep install --from-paths /ws/src --ignore-src -r -s
 ARG XARM_ROS2_COMMIT=082c1a72a5dd47f81b052a987998abfc619f0dbc
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
@@ -11,15 +14,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-moveit \
         ros-jazzy-moveit-py \
         ros-jazzy-realsense2-camera \
+        ros-jazzy-controller-manager \
+        ros-jazzy-controller-manager-msgs \
+        ros-jazzy-diff-drive-controller \
+        ros-jazzy-gz-ros2-control \
+        ros-jazzy-gz-sim-vendor \
+        ros-jazzy-hardware-interface \
+        ros-jazzy-joint-state-broadcaster \
+        ros-jazzy-joint-state-publisher \
+        ros-jazzy-joint-trajectory-controller \
+        ros-jazzy-moveit-servo \
+        ros-jazzy-ros-gz-bridge \
+        ros-jazzy-ros-gz-sim \
+        ros-jazzy-sdformat-vendor \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /ws/src \
     && git clone -b jazzy https://github.com/xArm-Developer/xarm_ros2.git /ws/src/xarm_ros2 \
     && git -C /ws/src/xarm_ros2 checkout "$XARM_ROS2_COMMIT" \
     && git -C /ws/src/xarm_ros2 submodule update --init --recursive \
-    && rosdep update \
-    && apt-get update \
-    && rosdep install --from-paths /ws/src --ignore-src -r -y \
-    && rm -rf /var/lib/apt/lists/* \
     && . /opt/ros/jazzy/setup.sh \
     && cd /ws \
     && colcon build --symlink-install

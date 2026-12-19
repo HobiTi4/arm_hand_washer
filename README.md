@@ -45,6 +45,6 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
 ## Залежності
 
-- Після зміни `requirements.txt` перегенеруйте `requirements.lock` для Docker-образу: `docker/update-lock.sh`.
+- Після зміни `requirements.txt` чи `requirements-dev.txt` перегенеруйте lock-файли (`requirements.lock` для Docker-образу, `requirements-dev.lock` для CI): `docker/update-lock.sh`.
 - Версія xarm_ros2 закріплена комітом (`XARM_ROS2_COMMIT` у `docker/Dockerfile`), оновлювати свідомо.
 - Після зміни параметрів інструмента (`TOOL` у `sim/xarm7_window_head/scripts/generate.py`) перегенеруйте моделі: `generate.py` оновлює і MuJoCo/URDF, і меш та TCP у `window_washer_description`.
