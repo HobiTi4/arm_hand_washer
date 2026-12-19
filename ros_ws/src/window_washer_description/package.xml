@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypelevel="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>window_washer_description</name>
+  <version>0.1.0</version>
+  <description>xArm7 with the printed squeegee tool: tool mesh, TCP and MoveIt launch files (wrapping xarm_ros2).</description>
+  <maintainer email="180735909+HobiTi4@users.noreply.github.com">HobiTi4</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>xarm_description</exec_depend>
+  <exec_depend>xarm_moveit_config</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
