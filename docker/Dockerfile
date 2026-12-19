@@ -1,4 +1,6 @@
-FROM osrf/ros:jazzy-desktop
+# Official multi-arch image (amd64 + arm64); osrf/ros:jazzy-desktop is amd64-only, so the desktop
+# packages (RViz etc.) are installed on top of ros-base instead.
+FROM ros:jazzy-ros-base
 
 # UFactory xarm_ros2, pinned to a commit of its jazzy branch (bump deliberately), with all submodules;
 # MoveIt 2 with its Python bindings; the RealSense ROS driver for the depth camera.
@@ -11,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-colcon-common-extensions \
         python3-pip \
         python3-vcstool \
+        ros-jazzy-desktop \
         ros-jazzy-moveit \
         ros-jazzy-moveit-py \
         ros-jazzy-realsense2-camera \
