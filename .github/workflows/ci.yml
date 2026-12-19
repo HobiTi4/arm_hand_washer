@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or PR cancels the older run, so merging several PRs in a row publishes only the last.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   IMAGE: ghcr.io/hobiti4/arm-ros
 
@@ -27,13 +32,26 @@ jobs:
       - run: ruff check .
       - run: pytest
 
+  # Build and test the image natively on amd64 and arm64 (Apple Silicon). Same-repo PRs and main also push it by
+  # digest; the publish job then tags it: pr-<number> on a PR, jazzy + the commit on main. The build cache lives in
+  # ghcr.io and is shared by all branches, so main reuses what the PR built.
   ros:
-    name: ROS 2 Jazzy build + tests (Docker)
-    runs-on: ubuntu-24.04
-    # packages: write for the build cache in ghcr.io, shared by PR branches and main
+    name: ROS 2 Jazzy image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
+    env:
+      # fork PRs get a read-only token: they build and test with the cache but push nothing
+      PUSH: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -49,68 +67,42 @@ jobs:
           file: docker/Dockerfile
           tags: ${{ env.IMAGE }}:ci
           load: true
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-amd64
-          # fork PRs get a read-only token: they still read the cache but can't write it
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-amd64,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
       - name: colcon build + test
         run: |
           docker run --rm -u root -v "$PWD":/project -w /project/ros_ws ${{ env.IMAGE }}:ci bash -c '
             source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash &&
             colcon build --event-handlers console_direct+ &&
             colcon test --event-handlers console_direct+ && colcon test-result --verbose'
-
-  # Publish the image for the team on every merge to main: native amd64 + arm64 (Apple Silicon) builds,
-  # pushed by digest, then merged into one multi-arch tag.
-  publish-arch:
-    name: Publish image (${{ matrix.platform }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [python, ros]
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-            scope: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            scope: arm64
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push by digest
-        id: build
+      # same build, all layers come from the builder's cache; only the push is new
+      - name: Push by digest
+        id: push
+        if: env.PUSH == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/Dockerfile
-          platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.scope }}
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.scope }},mode=max,image-manifest=true,oci-mediatypes=true
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
       - name: Save the digest
+        if: env.PUSH == 'true'
         run: |
           mkdir -p /tmp/digests
           touch "/tmp/digests/${DIGEST#sha256:}"
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: env.PUSH == 'true'
         with:
-          name: digest-${{ matrix.scope }}
+          name: digest-${{ matrix.arch }}
           path: /tmp/digests/*
           retention-days: 1
 
   publish:
     name: Publish multi-arch tag
-    needs: publish-arch
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [python, ros]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -127,8 +119,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Create the jazzy and commit tags
+      - name: Tag the image (pr-<number> on a PR, jazzy + commit on main)
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create -t "$IMAGE:jazzy" -t "$IMAGE:${GITHUB_SHA::7}" \
-            $(printf "$IMAGE@sha256:%s " *)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tags=(-t "$IMAGE:jazzy" -t "$IMAGE:${GITHUB_SHA::7}")
+          else
+            tags=(-t "$IMAGE:pr-$PR_NUMBER")
+          fi
+          digests=()
+          for d in *; do digests+=("$IMAGE@sha256:$d"); done
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}

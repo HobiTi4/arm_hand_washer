@@ -26,7 +26,7 @@ ros2 launch window_washer_description fake_moveit.launch.py   # MoveIt + RViz, �
 cd /project && python3 -m pytest && ruff check .              # тести й lint (є в образі)
 ```
 
-Образ збирає CI після кожного злиття в `main`. Локально (`docker compose -f docker/compose.yaml build`) його треба збирати лише після зміни `docker/Dockerfile` або `requirements.lock`.
+Образ збирає CI (amd64 і arm64): після злиття в `main` це тег `jazzy`, а кожен PR публікує свій тег `pr-<номер>`. Щоб спробувати PR до злиття: `docker pull ghcr.io/hobiti4/arm-ros:pr-<номер>` і `docker tag` його як `ghcr.io/hobiti4/arm-ros:jazzy`. Локально (`docker compose -f docker/compose.yaml build`) його треба збирати лише після зміни `docker/Dockerfile` або `requirements.lock`.
 
 **VS Code:** розширення Dev Containers → «Reopen in Container». Проєкт відкриється всередині того самого образу.
 
