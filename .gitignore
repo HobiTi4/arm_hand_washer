@@ -15,3 +15,5 @@ demo_log.npz
 ros_ws/build/
 ros_ws/install/
 ros_ws/log/
+# git worktrees of parallel agents
+.claude/worktrees/
