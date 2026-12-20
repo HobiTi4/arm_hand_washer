@@ -1,0 +1,33 @@
+"""Shared MuJoCo helpers: IK reaches the working pose, the joint controller holds the arm still."""
+import sys
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+SIM = Path(__file__).resolve().parents[1] / "sim" / "xarm7_window_head"
+sys.path.insert(0, str(SIM / "scripts"))
+import simlib  # noqa: E402
+
+
+def test_ik_puts_the_blade_on_the_glass():
+    m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
+    d = mujoco.MjData(m)
+    gx = m.body("window").pos[0]
+    R_des = np.column_stack([[0, 1, 0], [0, 0, 1], [1, 0, 0]])   # blade along world y, tcp z into the glass
+    q, err = simlib.ik(m, d, "tool_tcp", np.array([gx, 0.0, 1.30]), R_des)
+    assert err < 1e-5
+    assert np.allclose(d.site("tool_tcp").xpos, [gx, 0.0, 1.30], atol=1e-5)
+
+
+def test_pd_gravity_holds_the_working_pose():
+    m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
+    d = mujoco.MjData(m)
+    q0 = simlib.WORK_Q - np.array([0, 0.05, 0, 0, 0, 0, 0])     # a bit off the glass, so nothing touches
+    d.qpos[:7] = q0
+    mujoco.mj_forward(m, d)
+    for _ in range(2000):                                       # 2 s
+        d.ctrl[:7] = simlib.pd_gravity(m, d, q0)
+        mujoco.mj_step(m, d)
+    assert np.abs(d.qpos[:7] - q0).max() < 2e-3
+    assert np.abs(d.qvel[:7]).max() < 1e-2

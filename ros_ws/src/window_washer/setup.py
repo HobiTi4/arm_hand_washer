@@ -17,5 +17,7 @@ setup(
     description="Window washer nodes and libraries: the window model, wiping, monitoring.",
     license="Proprietary",
     tests_require=["pytest"],
-    entry_points={"console_scripts": []},
+    entry_points={"console_scripts": [
+        # one line per node: "<name> = window_washer.<module>:main",
+    ]},
 )

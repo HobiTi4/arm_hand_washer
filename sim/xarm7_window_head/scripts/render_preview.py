@@ -6,28 +6,15 @@ import numpy as np, mujoco
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from simlib import WORK_Q, ik
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENE = os.path.join(HERE, "..", "mjcf", "scene_window.xml")
 
-def ik(m, d, sid, p_des, R_des, q0, iters=300):
-    """Damped least squares on the site pose (position + orientation)."""
-    q = q0.copy(); J = np.zeros((6, m.nv))
-    for _ in range(iters):
-        d.qpos[:7] = q; mujoco.mj_kinematics(m, d); mujoco.mj_comPos(m, d)
-        R = d.site_xmat[sid].reshape(3, 3)
-        e = np.r_[p_des - d.site_xpos[sid], 0.5 * (np.cross(R[:, 0], R_des[:, 0]) + np.cross(R[:, 1], R_des[:, 1]) + np.cross(R[:, 2], R_des[:, 2]))]
-        if np.linalg.norm(e) < 1e-6: break
-        mujoco.mj_jacSite(m, d, J[:3], J[3:], sid)
-        Jq = J[:, :7]
-        q += Jq.T @ np.linalg.solve(Jq @ Jq.T + 1e-4 * np.eye(6), e)
-        q = np.clip(q, m.jnt_range[:7, 0], m.jnt_range[:7, 1])
-    return q, np.linalg.norm(e)
-
 m = mujoco.MjModel.from_xml_path(SCENE); d = mujoco.MjData(m)
 sid = m.site("tool_tcp").id; gx = m.body("window").pos[0]
 R_des = np.column_stack([[0, 1, 0], [0, 0, 1], [1, 0, 0]])   # blade along world y, tcp z into the glass (+x)
-q, err = ik(m, d, sid, np.array([gx, 0.0, 1.30]), R_des, np.array([3.14, 1.62, 0.0, 0.13, 0.0, 0.69, 1.57]))   # seed: arm clear of the stand
+q, err = ik(m, d, sid, np.array([gx, 0.0, 1.30]), R_des, WORK_Q)   # seed: arm clear of the stand
 d.qpos[:7] = q; mujoco.mj_forward(m, d)
 print(f"ik error {err:.2e}, q = {np.round(q, 3)}")
 
