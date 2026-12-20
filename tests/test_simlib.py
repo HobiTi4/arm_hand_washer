@@ -23,9 +23,10 @@ def test_ik_puts_the_blade_on_the_glass():
 def test_pd_gravity_holds_the_working_pose():
     m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
     d = mujoco.MjData(m)
-    q0 = simlib.WORK_Q - np.array([0, 0.05, 0, 0, 0, 0, 0])     # a bit off the glass, so nothing touches
+    q0 = simlib.WORK_Q - np.array([0, 0, 0, 0.15, 0, 0, 0])     # blade ~25 mm off the glass, nothing touches
     d.qpos[:7] = q0
     mujoco.mj_forward(m, d)
+    assert d.ncon == 0
     for _ in range(2000):                                       # 2 s
         d.ctrl[:7] = simlib.pd_gravity(m, d, q0)
         mujoco.mj_step(m, d)
