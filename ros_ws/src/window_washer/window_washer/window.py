@@ -34,7 +34,8 @@ class Window:
         return self.position + u[..., None] * self.rotation[:, 0] + v[..., None] * self.rotation[:, 1]
 
     def corners(self):
-        """(4, 3) corners of the glass: bottom left, bottom right, top right, top left (seen from the robot)."""
+        """(4, 3) corners of the glass: (+x, -y), (-x, -y), (-x, +y), (+x, +y) in window axes. Seen from the robot,
+        window x points to the right, so this is bottom right, bottom left, top left, top right."""
         w, h = self.width / 2, self.height / 2
         return self.to_frame([w, -w, -w, w], [-h, -h, h, h])
 
