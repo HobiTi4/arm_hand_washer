@@ -19,5 +19,6 @@ setup(
     tests_require=["pytest"],
     entry_points={"console_scripts": [
         # one line per node: "<name> = window_washer.<module>:main",
+        "scene_objects = window_washer.scene_objects_node:main",
     ]},
 )
