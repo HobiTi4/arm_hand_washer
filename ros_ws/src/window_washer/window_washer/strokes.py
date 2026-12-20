@@ -1,0 +1,86 @@
+"""Wiping strokes over a window: vertical lanes, each wiped top -> bottom with the blade horizontal.
+
+Pure Python + numpy (no ROS). The contact force comes from position control: the TCP goes `press_depth` behind the
+glass surface and the blade compliance turns that into force (4000 N/m: 5 mm ~ 20 N).
+
+TCP frame (tool_tcp, config/tool.yaml): x along the blade, z into the glass. In contact
+TCP z = -window normal, TCP x = -window x, so TCP y = +window y (up). With this choice the flange sits below the
+blade and leads it on the way down, i.e. the blade is dragged like a hand-held squeegee (as simlib.WORK_Q).
+`drag_deg` turns the tool about TCP x (right hand): a positive angle tips TCP z towards -window y, the wiping direction.
+"""
+from dataclasses import dataclass
+import math
+
+import numpy as np
+
+BLADE_LENGTH = 0.250      # [m] TOOL["blade_length"] in sim/xarm7_window_head/scripts/generate.py
+LABELS = ("approach", "press_start", "press_end", "retract")
+
+
+@dataclass(frozen=True)
+class Waypoint:
+    """TCP pose in the window's frame_id: position [m] (3,), rotation 3x3 (columns = TCP x, y, z axes)."""
+    label: str
+    position: np.ndarray
+    rotation: np.ndarray
+
+    @property
+    def in_contact(self):
+        """True for the waypoints where the blade presses on the glass."""
+        return self.label.startswith("press")
+
+    def matrix(self):
+        """4x4 homogeneous transform of the pose."""
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = self.rotation, self.position
+        return T
+
+
+def lane_offsets(width, blade_length=BLADE_LENGTH, overlap=0.03, edge_margin=0.02):
+    """Lane centres u [m] along the window width (from the centre, ascending): the fewest evenly spaced lanes whose
+    blade sweeps cover the glass from margin to margin with neighbours overlapping by at least `overlap`."""
+    usable = width - 2 * edge_margin
+    if blade_length <= 0 or overlap < 0 or edge_margin < 0:
+        raise ValueError("blade_length must be > 0, overlap and edge_margin >= 0")
+    if usable < blade_length - 1e-9:
+        raise ValueError(f"glass {width:.3f} m is narrower than the blade {blade_length:.3f} m + 2 x margin {edge_margin:.3f} m")
+    if overlap >= blade_length:
+        raise ValueError(f"overlap {overlap:.3f} m must be smaller than the blade {blade_length:.3f} m")
+    span = max(usable - blade_length, 0.0)                     # travel of the lane centre
+    n = 1 + math.ceil(span / (blade_length - overlap) - 1e-9)
+    return np.linspace(-span / 2, span / 2, n)
+
+
+def tcp_rotation(window, drag_deg=0.0):
+    """TCP orientation while wiping `window` (see the module docstring)."""
+    Rw = window.rotation
+    R0 = np.column_stack([-Rw[:, 0], Rw[:, 1], -Rw[:, 2]])
+    a = math.radians(drag_deg)
+    Rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+    return R0 @ Rx
+
+
+def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_dist=0.05, overlap=0.03,
+                 edge_margin=0.02, drag_deg=0.0):
+    """Strokes over `window` (window_washer.window.Window), one per lane, ordered along +window x.
+
+    Each stroke is a list of 4 Waypoints (LABELS): approach (`approach_dist` off the glass, in front of the lane top),
+    press_start (lane top, `press_depth` behind the surface), press_end (lane bottom, same depth), retract
+    (`approach_dist` off the glass at the lane bottom). The TCP and the blade ends stay `edge_margin` inside the glass.
+    Poses are in window.frame_id.
+    """
+    if press_depth < 0 or approach_dist <= 0:
+        raise ValueError("press_depth must be >= 0 and approach_dist > 0")
+    v_top, v_bottom = window.height / 2 - edge_margin, -window.height / 2 + edge_margin
+    if v_top <= v_bottom:
+        raise ValueError(f"glass {window.height:.3f} m is not taller than 2 x margin {edge_margin:.3f} m")
+    R = tcp_rotation(window, drag_deg)
+    n = window.normal
+    strokes = []
+    for u in lane_offsets(window.width, blade_length, overlap, edge_margin):
+        top, bottom = window.to_frame(u, v_top), window.to_frame(u, v_bottom)
+        strokes.append([Waypoint("approach", top + approach_dist * n, R),
+                        Waypoint("press_start", top - press_depth * n, R),
+                        Waypoint("press_end", bottom - press_depth * n, R),
+                        Waypoint("retract", bottom + approach_dist * n, R)])
+    return strokes
