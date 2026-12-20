@@ -89,7 +89,8 @@ def to_world(data, points, body="link_base"):
 def save_png(path, images, titles=None, suptitle=None):
     """Images side by side, with optional titles, as one PNG."""
     n = len(images)
-    fig, axes = plt.subplots(1, n, figsize=(6.4 * n, 5.0), squeeze=False)
+    h, w = images[0].shape[:2]
+    fig, axes = plt.subplots(1, n, figsize=(6.4 * n, 6.4 * h / w + 0.9), squeeze=False)   # + room for the titles
     for i, (ax, img) in enumerate(zip(axes[0], images, strict=True)):
         ax.imshow(img)
         ax.axis("off")
