@@ -19,5 +19,6 @@ setup(
     tests_require=["pytest"],
     entry_points={"console_scripts": [
         # one line per node: "<name> = window_washer.<module>:main",
+        "contact_monitor = window_washer.contact_monitor:main",
     ]},
 )
