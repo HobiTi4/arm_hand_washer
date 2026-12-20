@@ -359,12 +359,21 @@
   </joint>
   <link name="tool">
     <inertial>
-      <origin xyz="1.20603e-05 -0.0167264 0.20732" rpy="0 0 0" />
-      <mass value="0.2800" />
-      <inertia ixx="3.410258e-03" ixy="3.470923e-09" ixz="-2.437517e-07" iyy="3.830301e-03" iyz="4.213188e-04" izz="6.317580e-04" />
+      <origin xyz="2.24292e-06 -0.00969624 0.218335" rpy="0 0 0" />
+      <mass value="0.4800" />
+      <inertia ixx="1.167465e-02" ixy="4.925746e-08" ixz="-8.609383e-07" iyy="1.208816e-02" iyz="9.358281e-04" izz="8.142773e-04" />
     </inertial>
+    <visual name="tool_adapter_visual">
+      <origin xyz="-0.0374699 -0.075 0.0200301" rpy="-1.5708 -1.5708 0" />
+      <geometry>
+        <mesh filename="../meshes/tool/adapter.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="tool_adapter_mat">
+        <color rgba="0.92 0.92 0.9 1" />
+      </material>
+    </visual>
     <visual name="tool_holder_visual">
-      <origin xyz="-2.43062e-18 -0.0302084 0.305033" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.0302084 0.425033" rpy="-2.53005 -0 0" />
       <geometry>
         <mesh filename="../meshes/tool/tool.stl" scale="0.001 0.001 0.001" />
       </geometry>
@@ -373,7 +382,7 @@
       </material>
     </visual>
     <visual name="tool_clamp_visual">
-      <origin xyz="-2.43062e-18 -0.0302084 0.305033" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.0302084 0.425033" rpy="-2.53005 -0 0" />
       <geometry>
         <mesh filename="../meshes/tool/cronstain.stl" scale="0.001 0.001 0.001" />
       </geometry>
@@ -381,38 +390,44 @@
         <color rgba="0.3 0.3 0.33 1" />
       </material>
     </visual>
+    <collision name="adapter_collision">
+      <origin xyz="0 0 0.06" rpy="-1.5708 -1.5708 0" />
+      <geometry>
+        <box size="0.12 0.075 0.0629851" />
+      </geometry>
+    </collision>
     <collision name="disk_collision">
-      <origin xyz="0 0 0.015" rpy="0 -0 0" />
+      <origin xyz="0 0 0.135" rpy="0 -0 0" />
       <geometry>
         <cylinder radius="0.0315" length="0.03" />
       </geometry>
     </collision>
     <collision name="stem_collision">
-      <origin xyz="0 0 0.115" rpy="0 -0 0" />
+      <origin xyz="0 0 0.235" rpy="0 -0 0" />
       <geometry>
         <cylinder radius="0.02" length="0.17" />
       </geometry>
     </collision>
     <collision name="plate_collision">
-      <origin xyz="0.0003 -0.0154969 0.272296" rpy="-2.53005 -0 0" />
+      <origin xyz="0.0003 -0.0154969 0.392296" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.0756 0.0235 0.0429" />
       </geometry>
     </collision>
     <collision name="base_collision">
-      <origin xyz="-2.43062e-18 -0.00737295 0.230665" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.00737295 0.350665" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.05 0.058 0.04" />
       </geometry>
     </collision>
     <collision name="clamp_collision">
-      <origin xyz="-2.43062e-18 -0.0263018 0.286399" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.0263018 0.406399" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.1 0.015 0.035" />
       </geometry>
     </collision>
     <visual name="channel_visual">
-      <origin xyz="-2.43062e-18 -0.035775 0.299908" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.035775 0.419908" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.25 0.006 0.018" />
       </geometry>
@@ -421,13 +436,13 @@
       </material>
     </visual>
     <collision name="channel_collision">
-      <origin xyz="-2.43062e-18 -0.035775 0.299908" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.035775 0.419908" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.25 0.006 0.018" />
       </geometry>
     </collision>
     <visual name="rubber_visual">
-      <origin xyz="-2.43062e-18 -0.0432387 0.310552" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.0432387 0.430552" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.25 0.004 0.008" />
       </geometry>
@@ -436,7 +451,7 @@
       </material>
     </visual>
     <collision name="rubber_collision">
-      <origin xyz="-2.43062e-18 -0.0432387 0.310552" rpy="-2.53005 -0 0" />
+      <origin xyz="-2.43062e-18 -0.0432387 0.430552" rpy="-2.53005 -0 0" />
       <geometry>
         <box size="0.25 0.004 0.008" />
       </geometry>
@@ -451,7 +466,7 @@
   <joint name="tool_tcp_joint" type="fixed">
     <parent link="tool" />
     <child link="tool_tcp" />
-    <origin xyz="-2.43062e-18 -0.0455352 0.313827" rpy="0.611543 -0 0" />
+    <origin xyz="-2.43062e-18 -0.0455352 0.433827" rpy="0.611543 -0 0" />
   </joint>
   <link name="camera_link">
     <inertial>
@@ -473,9 +488,9 @@
     </collision>
   </link>
   <joint name="camera_joint" type="fixed">
-    <parent link="link6" />
+    <parent link="link7" />
     <child link="camera_link" />
-    <origin xyz="0.076 0.055 0.053" rpy="0 0 1.5708" />
+    <origin xyz="0 -0.092 0.009" rpy="1.5708 -1.5708 0" />
   </joint>
   <link name="camera_depth_optical_frame" />
   <joint name="camera_depth_optical_joint" type="fixed">

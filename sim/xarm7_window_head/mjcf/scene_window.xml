@@ -28,6 +28,7 @@
     <mesh name="link6" file="xarm7/visual/link6.STL" />
     <mesh name="link7" file="xarm7/visual/link7.STL" />
     <mesh name="link_base" file="xarm7/visual/link_base.STL" />
+    <mesh name="tool_adapter" file="tool/adapter.stl" scale="0.001 0.001 0.001" />
     <mesh name="tool_holder" file="tool/tool.stl" scale="0.001 0.001 0.001" />
     <mesh name="tool_clamp" file="tool/cronstain.stl" scale="0.001 0.001 0.001" />
     <texture name="grid" type="2d" builtin="checker" rgb1="0.25 0.27 0.3" rgb2="0.3 0.32 0.35" width="512" height="512" />
@@ -105,33 +106,35 @@
                     <geom type="cylinder" pos="0.076152 0.017305 0" quat="1 0 0 0" rgba="0.5 0.5 0.5 0" size="0.037892 0.053279" class="arm_col" />
                     <geom type="box" pos="0.036715 0 0.020346" quat="0.994281 0 0.106796 0" rgba="0.5 0.5 0.5 0" size="0.041172 0.037089 0.024861" class="arm_col" />
                     <geom type="cylinder" pos="0.000353 0.000264 0.025036" quat="0.707141 0.707073 0 0" rgba="0.5 0.5 0.5 0" size="0.037935 0.028928" class="arm_col" />
-                    <body name="camera_link" pos="0.076 0.055 0.053" quat="0.707107 0 0 0.707107">
-                      <inertial pos="0 0 0" mass="0.0720" fullinertia="5.235e-05 7.5e-06 5.235e-05 0 0 0" />
-                      <geom type="box" pos="0 0 0" quat="1 0 0 0" rgba="0.15 0.15 0.18 1" size="0.0125 0.045 0.0125" name="camera_body" class="arm_col" group="1" />
-                      <site name="camera_link" size="0.005" rgba="0 0.6 1 1" />
-                      <camera name="depth_camera" pos="0 0 0" quat="0.5 0.5 -0.5 -0.5" fovy="58" />
-                    </body>
                     <body name="link7" pos="0.076 0.097 0" quat="0.707105 -0.707108 0 0">
                       <joint name="joint7" axis="0 0 1" range="-6.283185307179586 6.283185307179586" damping="2" armature="0.05" />
                       <inertial pos="0 -0.00677 -0.01098" mass="0.17" fullinertia="9.3e-05 5.87e-05 0.000132 0 0 3.6e-06" />
                       <geom type="mesh" mesh="link7" pos="0 0 0" quat="1 0 0 0" class="visual" />
                       <geom type="cylinder" pos="0 0 -0.013955" quat="0.707141 0.707073 0 0" rgba="0.5 0.5 0.5 0" size="0.036933 0.013848" class="arm_col" />
+                      <body name="camera_link" pos="0 -0.092 0.009" quat="0.5 0.5 -0.5 0.5">
+                        <inertial pos="0 0 0" mass="0.0720" fullinertia="5.235e-05 7.5e-06 5.235e-05 0 0 0" />
+                        <geom type="box" pos="0 0 0" quat="1 0 0 0" rgba="0.15 0.15 0.18 1" size="0.0125 0.045 0.0125" name="camera_body" class="arm_col" group="1" />
+                        <site name="camera_link" size="0.005" rgba="0 0.6 1 1" />
+                        <camera name="depth_camera" pos="0 0 0" quat="0.5 0.5 -0.5 -0.5" fovy="58" />
+                      </body>
                       <body name="tool">
                         <site name="ft_sensor" pos="0 0 0" size="0.01" rgba="1 0 0 0.3" />
-                        <inertial pos="1.77731e-05 -0.00691777 0.162342" mass="0.1900" fullinertia="0.00215269 0.00216254 0.000104454 3.65936e-08 -3.95638e-07 0.000158472" />
-                        <geom type="mesh" mesh="tool_holder" pos="-2.43062e-18 -0.0302084 0.305033" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 1" class="visual" />
-                        <geom type="mesh" mesh="tool_clamp" pos="-2.43062e-18 -0.0302084 0.305033" quat="0.301029 -0.953616 0 0" rgba="0.3 0.3 0.33 1" class="visual" />
-                        <geom type="cylinder" pos="0 0 0.015" quat="1 0 0 0" rgba="0.85 0.55 0.15 0" size="0.0315 0.015" name="tool_disk" class="tool_col" />
-                        <geom type="cylinder" pos="0 0 0.115" quat="1 0 0 0" rgba="0.85 0.55 0.15 0" size="0.02 0.085" name="tool_stem" class="tool_col" />
-                        <geom type="box" pos="0.0003 -0.0154969 0.272296" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.0378 0.01175 0.02145" name="tool_plate" class="tool_col" />
-                        <geom type="box" pos="-2.43062e-18 -0.00737295 0.230665" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.025 0.029 0.02" name="tool_base" class="tool_col" />
-                        <geom type="box" pos="-2.43062e-18 -0.0263018 0.286399" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.05 0.0075 0.0175" name="tool_clamp" class="tool_col" />
+                        <inertial pos="2.76051e-06 -0.00329531 0.171273" mass="0.3900" fullinertia="0.00697758 0.00700925 0.000258622 5.61487e-08 -9.11606e-07 0.000307176" />
+                        <geom type="mesh" mesh="tool_adapter" pos="-0.0374699 -0.075 0.0200301" quat="0.5 -0.5 -0.5 -0.5" rgba="0.92 0.92 0.9 1" class="visual" />
+                        <geom type="mesh" mesh="tool_holder" pos="-2.43062e-18 -0.0302084 0.425033" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 1" class="visual" />
+                        <geom type="mesh" mesh="tool_clamp" pos="-2.43062e-18 -0.0302084 0.425033" quat="0.301029 -0.953616 0 0" rgba="0.3 0.3 0.33 1" class="visual" />
+                        <geom type="box" pos="0 0 0.06" quat="0.5 -0.5 -0.5 -0.5" rgba="0.85 0.55 0.15 0" size="0.06 0.0375 0.0314925" name="tool_adapter" class="tool_col" />
+                        <geom type="cylinder" pos="0 0 0.135" quat="1 0 0 0" rgba="0.85 0.55 0.15 0" size="0.0315 0.015" name="tool_disk" class="tool_col" />
+                        <geom type="cylinder" pos="0 0 0.235" quat="1 0 0 0" rgba="0.85 0.55 0.15 0" size="0.02 0.085" name="tool_stem" class="tool_col" />
+                        <geom type="box" pos="0.0003 -0.0154969 0.392296" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.0378 0.01175 0.02145" name="tool_plate" class="tool_col" />
+                        <geom type="box" pos="-2.43062e-18 -0.00737295 0.350665" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.025 0.029 0.02" name="tool_base" class="tool_col" />
+                        <geom type="box" pos="-2.43062e-18 -0.0263018 0.406399" quat="0.301029 -0.953616 0 0" rgba="0.85 0.55 0.15 0" size="0.05 0.0075 0.0175" name="tool_clamp" class="tool_col" />
                         <body name="blade">
                           <joint name="blade_compliance" type="slide" axis="0 -0.574132 0.818763" range="-0.01 0.01" stiffness="4000.0" damping="20.0" springref="0" />
-                          <inertial pos="-2.43062e-18 -0.0374336 0.302274" mass="0.0900" fullinertia="4.86222e-06 0.000471929 0.000470434 0 0 2.06312e-06" />
-                          <geom type="box" pos="-2.43062e-18 -0.035775 0.299908" quat="0.301029 -0.953616 0 0" rgba="0.75 0.75 0.78 1" size="0.125 0.003 0.009" name="tool_channel" class="tool_col" group="1" />
-                          <geom type="box" pos="-2.43062e-18 -0.0432387 0.310552" quat="0.301029 -0.953616 0 0" rgba="0.1 0.1 0.12 1" size="0.125 0.002 0.004" name="tool_rubber" class="rubber" />
-                          <site name="tool_tcp" pos="-2.43062e-18 -0.0455352 0.313827" quat="0.953615 0.301029 0 0" size="0.006" rgba="0 1 0 1" />
+                          <inertial pos="-2.43062e-18 -0.0374336 0.422274" mass="0.0900" fullinertia="4.86222e-06 0.000471929 0.000470434 0 0 2.06312e-06" />
+                          <geom type="box" pos="-2.43062e-18 -0.035775 0.419908" quat="0.301029 -0.953616 0 0" rgba="0.75 0.75 0.78 1" size="0.125 0.003 0.009" name="tool_channel" class="tool_col" group="1" />
+                          <geom type="box" pos="-2.43062e-18 -0.0432387 0.430552" quat="0.301029 -0.953616 0 0" rgba="0.1 0.1 0.12 1" size="0.125 0.002 0.004" name="tool_rubber" class="rubber" />
+                          <site name="tool_tcp" pos="-2.43062e-18 -0.0455352 0.433827" quat="0.953615 0.301029 0 0" size="0.006" rgba="0 1 0 1" />
                         </body>
                       </body>
                     </body>

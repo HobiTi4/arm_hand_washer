@@ -3,11 +3,13 @@
 Generate URDF + MuJoCo MJCF for: UFactory xArm7 + printed squeegee tool.
 
 Tool (STL in mm, ../meshes/tool/):
-    tool.stl       holder: disk bolted to the flange (6 x M6 holes on PCD 50), stem coaxial with
+    adapter.stl    120 mm printed adapter bolted to the flange (63 mm disk, 6 holes on PCD 50), the holder sits
+                   on its far face
+    tool.stl       holder: disk on the adapter (6 x M6 holes on PCD 50), stem coaxial with
                    the flange, inclined fork at the far end
     cronstain.stl  squeegee clamp: sits inside the holder fork (2 x M5, x = +-30 mm); the channel of a
                    25 cm household squeegee slides into it, the rubber sticks out between the jaws
-The rubber edge ends up ~0.31 m from the flange and is tilted 35 deg from the flange axis.
+The rubber edge ends up ~0.43 m from the flange and is tilted 35 deg from the flange axis.
 
 Arm kinematics / inertias come from the xArm7 URDF (_source_arm_subtree.urdf).
 Masses and rubber dimensions are PLACEHOLDERS. Edit TOOL below and re-run:
@@ -36,6 +38,7 @@ ROS_DESC = os.path.join(OUT, "..", "..", "ros_ws", "src", "window_washer_descrip
 TOOL = dict(
     scale=0.001,                          # STL units -> m
     yaw_deg=0.0,                          # tool rotation about the flange axis (6 bolt positions, 60 deg apart)
+    m_adapter=0.20,                       # [kg] printed, ~400 cm3 solid volume; placeholder until weighed
     m_holder=0.15, m_clamp=0.04,          # [kg] PETG with partial infill
     # both STLs come from one CAD assembly: the clamp (y 0..15) sits in the holder fork (gap y -0.5..15.5),
     # bolted through the holes at x = +-30, z = 20 - no shift needed
@@ -51,18 +54,20 @@ TOOL = dict(
     compliance=True, compliance_stiffness=4000.0, compliance_damping=20.0, compliance_range=0.010,
 )
 A_STL = np.array([0.0, 0.574132, 0.818763])  # holder disk normal / stem axis in STL frame (fitted to the disk face)
-TOOL_MESHES = {"tool_holder": "tool.stl", "tool_clamp": "cronstain.stl"}
+TOOL_MESHES = {"tool_adapter": "adapter.stl", "tool_holder": "tool.stl", "tool_clamp": "cronstain.stl"}
 # Depth camera. camera_link frame (ROS convention): x along the optical axis, y left, z up.
 # `link` is the arm link it is bolted to (link_base, link1..link7, None = not mounted); `pos` / `rpy` in that link's
 # frame. rpy=None on link7 aims it along the blade (tool_tcp z) with the image horizontal along the blade.
-# Mounted on link6, the wrist before J7: on the housing cap above the J7 axis (J7 axis = link6 +y, through
-# x = 0.076, z = 0), looking along the J7 axis like the tool; it does not turn with J7, the tool turns in its view.
+# Mounted on link7 (turns with the tool), as on the real arm: a bracket on the flange holds it ~92 mm off the
+# flange axis, on the flange -y side (the side of the blade edge), its front ~9 mm past the flange face, looking
+# along the flange axis (flange z) with the image horizontal along the blade (flange x).
 CAMERA = dict(
     model="RealSense D435i",
     size=(0.025, 0.090, 0.025), mass=0.072,       # body along x / y / z [m], [kg]
     depth_fov_deg=(87.0, 58.0),                   # depth stream, horizontal x vertical
     depth_range=(0.28, 3.0),                      # usable depth [m]
-    link="link6", pos=(0.076, 0.055, 0.053), rpy=(0.0, 0.0, math.pi / 2),   # 3 mm bracket on the r = 37.5 mm housing
+    # camera x = flange z, camera y = flange -x, camera z (up) = flange -y
+    link="link7", pos=(0.0, -0.092, 0.009), rpy=(math.pi / 2, -math.pi / 2, 0.0),
 )
 # Torque limits used instead of the URDF efforts
 TAU_LIMIT = [80, 80, 60, 48, 42, 24, 18]
@@ -151,29 +156,38 @@ def tool_geometry(t=TOOL):
     tcp      (pos, R)                               centre of the rubber edge; x along the blade, z into the glass
     """
     k = t["scale"]
+    # adapter: its disk face (STL x min) on the flange, axis along STL x; STL y along the blade (flange x)
+    adapter = load_stl(os.path.join(MESH_TOOL, TOOL_MESHES["tool_adapter"]))
+    a_lo, a_hi = adapter.reshape(-1, 3).min(0), adapter.reshape(-1, 3).max(0)
+    a_org = np.array([a_lo[0], (a_lo[1] + a_hi[1]) / 2, (a_lo[2] + a_hi[2]) / 2])   # centre of the flange face
+    Ra = np.column_stack([[0, 0, 1.0], [1.0, 0, 0], [0, 1.0, 0]])                    # STL x, y, z -> flange z, x, y
+    off = np.array([0, 0, (a_hi[0] - a_lo[0]) * k])          # the holder disk sits on the adapter's far face
     holder = load_stl(os.path.join(MESH_TOOL, TOOL_MESHES["tool_holder"]))
     v = holder.reshape(-1, 3)
-    face = v[v @ A_STL > (v @ A_STL).max() - 0.3].mean(0)    # centre of the disk face that touches the flange
+    face = v[v @ A_STL > (v @ A_STL).max() - 0.3].mean(0)    # centre of the holder disk face (on the adapter)
     # STL -> flange: z_f = -A_STL (the tool grows out of the flange), x_f = STL x (along the blade)
     x_f = np.array([1.0, 0, 0]); z_f = -A_STL
     R = Rz(math.radians(t["yaw_deg"])) @ np.vstack([x_f, np.cross(z_f, x_f), z_f])
-    to_f = lambda p_stl: R @ (np.asarray(p_stl, float) - face) * k     # point, STL mm -> flange m
+    to_f = lambda p_stl: R @ (np.asarray(p_stl, float) - face) * k + off   # point, STL mm -> flange m
     shift = np.array(t["clamp_shift_stl"], float)
     clamp = load_stl(os.path.join(MESH_TOOL, TOOL_MESHES["tool_clamp"])) + shift
 
-    visuals = [("tool_holder", to_f([0, 0, 0]), R, (0.85, 0.55, 0.15, 1)),
+    visuals = [("tool_adapter", -Ra @ a_org * k, Ra, (0.92, 0.92, 0.9, 1)),
+               ("tool_holder", to_f([0, 0, 0]), R, (0.85, 0.55, 0.15, 1)),
                ("tool_clamp", to_f(shift), R, (0.3, 0.3, 0.33, 1))]
-    fixed = []
+    com, I = mesh_inertia((adapter - a_org) * k, t["m_adapter"])
+    fixed = [(t["m_adapter"], Ra @ com, Ra @ I @ Ra.T)]
     for tri, m in ((holder, t["m_holder"]), (clamp, t["m_clamp"])):
         com, I = mesh_inertia((tri - face) * k, m)
-        fixed.append((m, R @ com, R @ I @ R.T))
+        fixed.append((m, R @ com + off, R @ I @ R.T))
 
     def box(name, lo, hi, part="fixed"):                     # axis-aligned box in STL frame [mm]
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         return (name, "box", tuple((hi - lo) * k), to_f((lo + hi) / 2), R, part)
     I3 = np.eye(3)
-    cols = [("disk", "cylinder", (0.0315, 0.030), np.array([0, 0, 0.015]), I3, "fixed"),
-            ("stem", "cylinder", (0.020, 0.170), np.array([0, 0, 0.030 + 0.085]), I3, "fixed"),
+    cols = [("adapter", "box", tuple((a_hi - a_lo) * k), Ra @ ((a_lo + a_hi) / 2 - a_org) * k, Ra, "fixed"),
+            ("disk", "cylinder", (0.0315, 0.030), off + [0, 0, 0.015], I3, "fixed"),
+            ("stem", "cylinder", (0.020, 0.170), off + [0, 0, 0.030 + 0.085], I3, "fixed"),
             box("plate", (-37.5, -5.0, 13.8), (38.1, 18.5, 56.7)),
             box("base", (-25.0, -5.0, 54.0), (25.0, 53.0, 94.0)),
             box("clamp", shift + (-50, 0, 0), shift + (50, 15, 35))]
