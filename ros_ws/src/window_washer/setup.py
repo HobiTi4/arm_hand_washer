@@ -21,5 +21,6 @@ setup(
         # one line per node: "<name> = window_washer.<module>:main",
         "window_source = window_washer.window_source:main",
         "contact_monitor = window_washer.contact_monitor:main",
+        "scene_objects = window_washer.scene_objects_node:main",
     ]},
 )
