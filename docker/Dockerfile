@@ -53,5 +53,10 @@ RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed --onl
     && chown -R dev:dev /ws \
     && echo 'source /opt/ros/jazzy/setup.bash; source /ws/install/setup.bash 2>/dev/null; source /project/ros_ws/install/setup.bash 2>/dev/null' >> /home/dev/.bashrc
 
+# Pager for reading logs in the container. A separate last layer, so adding small tools does not invalidate the
+# heavy layers above (the xarm_ros2 build and the pip install).
+RUN apt-get update && apt-get install -y --no-install-recommends less \
+    && rm -rf /var/lib/apt/lists/*
+
 USER dev
 WORKDIR /project

@@ -12,6 +12,12 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix   # X11 for RViz: WSLg and Linux; on macOS via XQuartz
     environment:
       - DISPLAY
+      # ros2 launch logs (RViz, MoveIt, ...) go to the mounted project instead of ~/.ros/log inside the container,
+      # so they are visible from the host and survive `run --rm`; ros_ws/log/ is gitignored
+      - ROS_LOG_DIR=/project/ros_ws/log/ros
+      # The container has no GPU device (/dev/dri is not passed, and does not exist on macOS), so Mesa's attempt to
+      # use the host GPU over X11 (DRI3) hangs RViz at startup. Render in software (llvmpipe) instead.
+      - LIBGL_ALWAYS_SOFTWARE=1
     stdin_open: true
     tty: true
     command: bash
