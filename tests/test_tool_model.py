@@ -17,17 +17,17 @@ def test_scene_working_pose_touches_only_glass():
     m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
     d = mujoco.MjData(m)
     # pose from render_preview.py: rubber edge on the glass at 1.30 m (in the zero pose the blade hits the stand)
-    d.qpos[:7] = [2.128, 1.716, -0.837, 0.31, -1.586, 0.999, 2.565]
+    d.qpos[:7] = [3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571]
     mujoco.mj_forward(m, d)
     pairs = {(m.geom(c.geom1).name, m.geom(c.geom2).name) for c in d.contact[:d.ncon]}
     assert all("glass" in p for p in pairs), pairs
-    assert 0.1 < m.body("tool").subtreemass[0] < 0.5
+    assert 0.1 < m.body("tool").subtreemass[0] < 0.8
 
 
 def test_tcp_geometry():
     p, R = generate.tool_geometry()["tcp"]
-    # rubber edge ~0.31 m from the flange, blade tilted ~35° from the flange axis
-    assert 0.30 < np.linalg.norm(p) < 0.35
+    # rubber edge ~0.43 m from the flange (adapter + holder), blade tilted ~35° from the flange axis
+    assert 0.42 < np.linalg.norm(p) < 0.46
     assert math.degrees(math.acos(R[2, 2])) == pytest.approx(35.0, abs=1.0)
     assert np.allclose(R.T @ R, np.eye(3), atol=1e-9)
 

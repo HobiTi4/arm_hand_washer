@@ -27,7 +27,7 @@ def ik(m, d, sid, p_des, R_des, q0, iters=300):
 m = mujoco.MjModel.from_xml_path(SCENE); d = mujoco.MjData(m)
 sid = m.site("tool_tcp").id; gx = m.body("window").pos[0]
 R_des = np.column_stack([[0, 1, 0], [0, 0, 1], [1, 0, 0]])   # blade along world y, tcp z into the glass (+x)
-q, err = ik(m, d, sid, np.array([gx, 0.0, 1.30]), R_des, np.array([2.1, 1.75, -0.85, 0.3, -1.6, 1.0, 2.6]))   # seed: elbow clear of the sill
+q, err = ik(m, d, sid, np.array([gx, 0.0, 1.30]), R_des, np.array([3.14, 1.62, 0.0, 0.13, 0.0, 0.69, 1.57]))   # seed: arm clear of the stand
 d.qpos[:7] = q; mujoco.mj_forward(m, d)
 print(f"ik error {err:.2e}, q = {np.round(q, 3)}")
 
