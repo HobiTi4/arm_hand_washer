@@ -1,6 +1,6 @@
 # arm_hand_washer
 
-UFactory xArm7 with a 3D-printed squeegee tool and a RealSense depth camera for washing windows. Near-term goal is a POC on the real arm: locate an unknown window with the depth camera (refined by touch), then wipe the glass in strokes with ~20 N of contact force.
+UFactory xArm7 with a 3D-printed squeegee tool and a RealSense depth camera for washing windows. Near-term goal is a POC on the real arm: locate an unknown window with the depth camera, then wipe the glass in strokes with ~20 N of contact force.
 
 Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR descriptions are in English. Documentation (READMEs, docs) and chat replies to the user are in Ukrainian.
 
@@ -31,9 +31,10 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 - Payload and TCP in the controller must match `TOOL`; the current-based force estimate and collision detection depend on them.
 
 ## Technical decisions
-- No F/T sensor, and motor currents cannot measure the contact force precisely (error of a few N). So contact pressure comes from position control against a well-known glass plane plus blade compliance; the current-based estimate is only for touch detection and overload stops.
+- No F/T sensor, and motor currents cannot measure the contact force precisely (error of a few N). So contact pressure comes from position control against the glass plane plus blade compliance, and the blade compliance must absorb the error of the camera's plane estimate. The controller's collision detection is the overload stop. The current-based contact force estimate is computed and logged during wiping as a monitor only: for now it changes nothing in the motion, so checks can be built on it later.
 - Depth camera: RealSense (assumed D435i until confirmed), parameters in `CAMERA` in `generate.py`; `CAMERA["link"]` is the arm link it is bolted to: `link7`, on a bracket on the flange (~92 mm off the axis, looking along it), so it turns with the tool and counts in the payload. Used to find the window: frame, sill, wall, the glass plane.
-- Depth cameras do not see clear glass (IR passes through or reflects). The glass plane comes from the opaque frame around it and is refined by touching the glass, not from depth points on the glass itself.
+- Depth cameras do not see clear glass (IR passes through or reflects). The glass plane comes from the opaque frame around it, not from depth points on the glass itself.
+- No touch refinement of the glass plane: contact detection from motor currents is too imprecise to rely on, so the plane comes from the camera only.
 - The real arm is driven by ROS 2 Jazzy + MoveIt via xarm_ros2 (Jazzy chosen over Humble for `moveit_py` and the newer MoveIt Servo). The tool is attached with `add_other_geometry` (mesh + TCP from `config/tool.yaml`), not with a custom MoveIt config.
 - Tool stack: flange → `adapter.stl` (120 mm printed adapter, coaxial) → holder `tool.stl` on its far face → clamp → blade.
 - Blade: the 25 cm channel + rubber of a household squeegee in the clamp. TCP (`tool_tcp`) is the centre of the rubber edge, ~0.43 m from the flange, tilted 35° from the flange axis.
