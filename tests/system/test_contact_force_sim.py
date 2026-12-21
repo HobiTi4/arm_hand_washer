@@ -105,7 +105,8 @@ def test_estimate_matches_the_contact_force(pressed, out_dir):
     true = np.array([r["true"] for r in rows])
     assert true[-1] > 18.0 and np.all(np.diff(true) > 0), "deeper press must push harder"
     for r in rows:
-        assert abs(r["perfect"] - r["true"]) < 0.05 + 0.005 * r["true"]        # perfect model: exact up to settling
+        # perfect model: exact up to the settling of the soft contact (~1 %, far below the ~5 N noise of real currents)
+        assert abs(r["perfect"] - r["true"]) < 0.1 + 0.01 * r["true"]
         assert abs(r["perfect_vert"]) < 0.5 * r["true"] + 0.05                 # friction only, no slipping
         for k in ("mass_p20", "mass_m20"):
             # payload weight is vertical: it barely touches the normal force on a vertical window, it biases

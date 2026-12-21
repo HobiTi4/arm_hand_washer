@@ -15,6 +15,12 @@ import numpy as np
 
 BLADE_LENGTH = 0.250      # [m] TOOL["blade_length"] in sim/xarm7_window_head/scripts/generate.py
 LABELS = ("approach", "press_start", "press_end", "retract")
+# Default drag: without it the tool stem hits the window sill in the last ~4 cm of every lane (scene check in
+# tests/system/test_strokes_sim.py).
+DRAG_DEG = 10.0
+# Default distance off the glass before and after a stroke: at the bottom of the inner lanes the wrist is next to
+# the robot stand, and 2 cm is as far as the arm can back off there (5 mm press + 15 mm of air).
+APPROACH_DIST = 0.02
 
 
 @dataclass(frozen=True)
@@ -60,8 +66,8 @@ def tcp_rotation(window, drag_deg=0.0):
     return R0 @ Rx
 
 
-def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_dist=0.05, overlap=0.03,
-                 edge_margin=0.02, drag_deg=0.0):
+def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_dist=APPROACH_DIST, overlap=0.03,
+                 edge_margin=0.02, drag_deg=DRAG_DEG):
     """Strokes over `window` (window_washer.window.Window), one per lane, ordered along +window x.
 
     Each stroke is a list of 4 Waypoints (LABELS): approach (`approach_dist` off the glass, in front of the lane top),

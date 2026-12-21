@@ -1,12 +1,54 @@
-"""Shared MuJoCo helpers for scene_window.xml: inverse kinematics of the TCP and a joint controller.
+"""Shared MuJoCo helpers for scene_window.xml: loading (optionally with MoveIt-like self-collisions), contacts,
+inverse kinematics of the TCP and a joint controller.
 
 The scene's arm joints are the first 7 dofs (qpos[:7]); actuators are joint torque motors (tau1..tau7).
 """
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
 import mujoco
 import numpy as np
 
-# Working pose: rubber edge on the glass at 1.30 m, blade horizontal (in the zero pose the blade hits the stand)
-WORK_Q = np.array([3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571])
+SCENE_XML = Path(__file__).resolve().parents[1] / "mjcf" / "scene_window.xml"
+ARM_LINKS = ("link_base", *(f"link{i}" for i in range(1, 8)))
+
+# Working pose: rubber edge on the glass at 1.30 m, blade horizontal, TCP z into the glass; free of collisions in both
+# the physics model and the MoveIt-like one (load_scene(self_collisions=True)). In the zero pose the blade hits the stand.
+WORK_Q = np.array([1.846, 2.024, -0.974, 0.694, -1.611, 0.91, 2.59])
+
+
+def load_scene(path=SCENE_XML, self_collisions=False):
+    """(MjModel, MjData after mj_forward) of a scene MJCF.
+
+    self_collisions=True is for reachability / collision checks: the arm links then collide with each other, the tool
+    and the world through their real meshes (convex hulls), as MoveIt checks them, instead of the slim proxies
+    (which also leave self-collisions out). Physics runs keep the default model.
+    """
+    root = ET.parse(path).getroot()
+    compiler = root.find("compiler")
+    compiler.set("meshdir", str((Path(path).parent / compiler.get("meshdir", ".")).resolve()))
+    if self_collisions:
+        for body in root.iter("body"):
+            for g in body.findall("geom"):
+                arm = body.get("name") in ARM_LINKS
+                # MuJoCo builds mesh hulls only for geoms that collide when compiled, so set this in the XML
+                if (arm and g.get("type") == "mesh") or (not arm and g.get("class") in ("tool_col", "rubber")):
+                    g.set("contype", "3"), g.set("conaffinity", "2")      # robot <-> robot and robot <-> world
+                elif arm:
+                    g.set("contype", "0"), g.set("conaffinity", "0")
+    m = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    return m, d
+
+
+def contacts(m, d, q):
+    """Contact pairs at arm pose q (blade compliance at rest), as sorted (geom or body name, geom or body name)."""
+    d.qpos[:] = 0
+    d.qpos[:7] = q
+    mujoco.mj_forward(m, d)
+    name = lambda g: m.geom(g).name or m.body(m.geom_bodyid[g]).name
+    return {tuple(sorted((name(c.geom1), name(c.geom2)))) for c in d.contact[:d.ncon]}
 
 
 def ik(m, d, site, p_des, R_des, q0=WORK_Q, iters=300, tol=1e-6):

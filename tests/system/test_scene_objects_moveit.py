@@ -30,22 +30,24 @@ OBJECTS = {"stand", "window_frame_top", "window_frame_bottom", "window_frame_pos
 R_VERTICAL = np.column_stack([[0.0, 0, 1], [0, -1, 0], [1, 0, 0]])   # blade vertical, pressing into the glass (+x)
 R_DOWN = np.column_stack([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])       # blade along y, pressing down
 R_SIDE = np.column_stack([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]])       # blade along x, pressing along +y
-# IK seeds checked to be free of self-collision in MoveIt. simlib.WORK_Q is not: with the glass 0.55 m from the
-# base and the 0.43 m tool, link5/link6 sit on link_base there (the MJCF has no self-collisions).
+# IK seeds giving states free of self-collision in MoveIt (the MJCF itself has no self-collisions)
 SEED_GLASS = [1.023, 0.287, 0.198, 0.564, 1.801, -1.693, -0.26]
 SEED_SILL = [0, -0.4, 0, 0.46, np.pi, -0.26, 1.57]
 SEED_STAND = [-0.95, 1.222, -0.868, 1.682, 0.599, 1.826, -2.03]
 
 
 def arm_states():
-    """name -> (joint positions, scene object it must hit or None). Targets in the world of scene_window.xml."""
+    """name -> (joint positions, object(s) every contact must involve, or None = valid). Targets in the world of
+    scene_window.xml."""
     m = mujoco.MjModel.from_xml_path(str(SCENE_XML))
     d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    gx = m.body("window").pos[0]                                    # glass surface, world x
     targets = {  # TCP target, orientation, IK seed, object hit
-        "blade_3mm_into_glass": ((0.553, 0.0, 1.30), R_VERTICAL, SEED_GLASS, None),
-        "blade_on_side_bar": ((0.55, -0.425, 1.30), R_VERTICAL, SEED_GLASS, "window_frame_pos_x"),
-        "blade_into_sill": ((0.45, 0.0, 0.89), R_DOWN, SEED_SILL, "window_sill"),
-        "wrist_through_glass": ((0.95, 0.0, 1.30), R_VERTICAL, SEED_GLASS, "window_glass"),
+        "blade_3mm_into_glass": ((gx + 0.003, 0.0, 1.30), R_VERTICAL, SEED_GLASS, None),
+        "blade_on_side_bar": ((gx, -0.425, 1.30), R_VERTICAL, SEED_GLASS, "window_frame_pos_x"),
+        "blade_into_sill": ((gx - 0.10, 0.0, 0.89), R_DOWN, SEED_SILL, "window_sill"),
+        # no "arm link through the glass" case: at glass_x 0.75 m the links cannot reach the glass plane
         "tool_into_stand": ((0.0, -0.13, 0.85), R_SIDE, SEED_STAND, "stand"),
     }
     states = {}
@@ -53,6 +55,10 @@ def arm_states():
         q, err = simlib.ik(m, d, "tool_tcp", np.array(p), R, q0=q0)
         assert err < 2e-3, (name, err)
         states[name] = (q, hit)
+    # simlib's MoveIt-like collision model must agree with MoveIt: the working pose is free, the old one (wrist
+    # folded over the base) collides with the base / stand
+    states["work_pose"] = (simlib.WORK_Q.copy(), None)
+    states["wrist_folded_on_base"] = (np.array([3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571]), ("link_base", "stand"))
     # the free state is free only thanks to the allowed collision: the rubber is in the glass
     d.qpos[:7] = states["blade_3mm_into_glass"][0]
     mujoco.mj_forward(m, d)
@@ -151,6 +157,7 @@ def test_scene_objects_block_the_arm(ros, moveit, out_dir):
         if hit is None:
             assert res.valid, (name, bodies)
         else:
-            assert not res.valid and pairs and all(hit in pair for pair in pairs), (name, sorted(pairs))
+            hits = (hit,) if isinstance(hit, str) else hit
+            assert not res.valid and pairs and all(any(h in pair for h in hits) for pair in pairs), (name, sorted(pairs))
     (out_dir / "scene_objects_validity.txt").write_text("\n".join(lines) + "\n")
     node.destroy_node()

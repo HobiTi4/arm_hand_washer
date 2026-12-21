@@ -20,6 +20,15 @@ def test_ik_puts_the_blade_on_the_glass():
     assert np.allclose(d.site("tool_tcp").xpos, [gx, 0.0, 1.30], atol=1e-5)
 
 
+def test_self_collisions_are_checked_through_the_link_meshes():
+    folded = [3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571]        # wrist folded over the base (MoveIt rejects it too)
+    m, d = simlib.load_scene()
+    assert not any(a.startswith("link") and b.startswith("link") for a, b in simlib.contacts(m, d, folded))
+    m, d = simlib.load_scene(self_collisions=True)
+    assert ("link5", "link_base") in simlib.contacts(m, d, folded)
+    assert simlib.contacts(m, d, simlib.WORK_Q) == {("glass", "tool_rubber")}
+
+
 def test_pd_gravity_holds_the_working_pose():
     m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
     d = mujoco.MjData(m)

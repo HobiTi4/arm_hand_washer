@@ -77,7 +77,7 @@ def test_blade_in_contact_stays_inside_the_glass_minus_margins(win):
 
 @pytest.mark.parametrize("win", WINDOWS)
 def test_orientation_faces_the_glass_with_the_blade_along_the_width(win):
-    for w in (w for s in wipe_strokes(win) for w in s):
+    for w in (w for s in wipe_strokes(win, drag_deg=0.0) for w in s):
         R = w.rotation
         assert np.allclose(R.T @ R, np.eye(3)) and np.linalg.det(R) == pytest.approx(1)
         assert np.allclose(R[:, 2], -win.normal)                          # tcp z into the glass
@@ -89,7 +89,7 @@ def test_orientation_faces_the_glass_with_the_blade_along_the_width(win):
 @pytest.mark.parametrize("drag", [-20.0, 15.0])
 def test_drag_angle_tilts_the_blade_about_its_own_axis(drag):
     win = tilted_window()
-    R0 = wipe_strokes(win)[0][1].rotation
+    R0 = wipe_strokes(win, drag_deg=0.0)[0][1].rotation
     R = wipe_strokes(win, drag_deg=drag)[0][1].rotation
     assert np.allclose(R[:, 0], R0[:, 0])                                 # blade axis unchanged
     assert math.degrees(math.acos(np.clip(R[:, 2] @ R0[:, 2], -1, 1))) == pytest.approx(abs(drag))

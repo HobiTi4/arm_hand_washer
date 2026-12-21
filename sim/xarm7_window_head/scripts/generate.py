@@ -77,7 +77,7 @@ TAU_LIMIT = [80, 80, 60, 48, 42, 24, 18]
 # Scene parameters (world frame, metres)
 SCENE = dict(
     base_pos=(0.0, 0.0, 1.00),   # xArm link_base on top of a stand / robot column
-    glass_x=0.55,                # distance from base axis to glass surface
+    glass_x=0.75,                # distance from base axis to glass surface (closer: the wrist hits the base)
     glass_w=0.80, glass_h=1.00,  # visible glass
     glass_bottom=0.95,           # glass bottom edge height above floor
     frame_w=0.05, frame_depth=0.06,
