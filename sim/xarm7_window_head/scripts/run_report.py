@@ -126,7 +126,8 @@ def analyse(info, data):
                      share_in_band=float((level[inside & np.isfinite(force)] == IN_BAND).mean()))
     above = np.all(np.abs(ends[..., :2]) < [window.width / 2 + FRAME, window.height / 2 + FRAME], axis=2)
     closest = float(ends[..., 2][above].min()) if above.any() else None      # not beside the window
-    peak = float(np.nanmax(force[near])) if np.isfinite(force[near]).any() else None
+    where = np.isfinite(force) & (near | (source == "simulated"))              # in the air the estimate means nothing
+    peak = float(force[where].max()) if where.any() else None
 
     problems = []
     if info["result"] != DONE:
@@ -141,7 +142,8 @@ def analyse(info, data):
         problems.append("no force data: contact is assumed in the lanes, not measured")
     lost = np.mean(~contact[inside]) if inside.any() and source and not dry else 0
     if lost > 0.01:
-        problems.append(f"no contact in {100 * lost:.0f} % of the lane time")
+        what = "no contact" if source == "simulated" else f"estimated force below {threshold:.0f} N"
+        problems.append(f"{what} in {100 * lost:.0f} % of the lane time")
     limit = info["parameters"].get("max_contact_force", np.inf)
     if peak is not None and peak > limit:
         problems.append(f"{source} force up to {peak:.0f} N, the limit is {limit:.0f} N")
@@ -153,7 +155,7 @@ def analyse(info, data):
     numbers = dict(start=info["start"], result=info["result"], reasons=info["reasons"], dry_run=dry,
                    press_depth=press_depth, duration=float(t[-1] - t[0]), coverage=float((area >= 0).mean()),
                    planned_coverage=info["plan"]["coverage"], plan_notes=info["plan"]["notes"],
-                   force=stats, peak_force_near_surface=peak, closest_blade_distance=closest, max_tcp_speed=float(speed.max()),
+                   force=stats, peak_force=peak, closest_blade_distance=closest, max_tcp_speed=float(speed.max()),
                    max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None, lanes=lanes, problems=problems)
     return numbers, dict(window=window, t=t, q=data["q"], lane=data["lane"], rel=rel, speed=speed, est=est, force=force,
                          source=source, wiped=wiped, level=level, area=area)
@@ -172,7 +174,7 @@ def draw_map(ax, n, a):
     else:
         labels = ["passed by the blade" if n["dry_run"] else "passed by the blade, force unknown", None, None, "not passed"]
     ax.legend(handles=[matplotlib.patches.Patch(color=c, label=s) for c, s in zip([*map(tint, COLORS), "0.94"], labels, strict=True) if s],
-              loc="upper center", bbox_to_anchor=(0.5, -0.07), ncols=4, frameon=False, fontsize=10, handlelength=1.2, columnspacing=1.2)
+              loc="upper center", bbox_to_anchor=(0.5, 0), borderaxespad=4.2, ncols=4, frameon=False, fontsize=10, handlelength=1.2, columnspacing=1.2)
     ax.set_title(f"{'Board' if a['window'].kind == 'board' else 'Window'} {w:.2f} x {h:.2f} m, seen from the robot", pad=24, fontsize=12, color=INK)
     ax.set_xlabel("m from the centre", color=MUTED)
     ax.tick_params(colors=MUTED)
@@ -212,7 +214,7 @@ def draw_times(axes, info, n, a):
         ax_f.legend(loc="lower right", bbox_to_anchor=(1, 1.0), ncols=2, frameon=False, fontsize=10)
     else:
         ax_f.text(0.5, 0.5, "no force data", transform=ax_f.transAxes, ha="center", va="center", fontsize=14, color=MUTED)
-    top = max(40.0, 1.1 * (n["peak_force_near_surface"] or 0))
+    top = max(40.0, 1.1 * (n["peak_force"] or 0))
     ax_f.set_ylim(-2, top)
     if "max_contact_force" in limits:
         reference(ax_f, limits["max_contact_force"], "limit")
@@ -248,13 +250,13 @@ def draw_page(path, info, n, a):
         fig.text(0.05, 0.91 - 0.022 * text.count("\n"), f"plan: {n['plan_notes']}", fontsize=11, va="top", color=MUTED)
     planned = "" if n["planned_coverage"] is None else f" (plan: {100 * n['planned_coverage']:.0f} %)"
     f, lanes_speed = n["force"], n["max_tcp_speed_in_lanes"]
-    peak = n["peak_force_near_surface"]
-    closest = "no data" if n["closest_blade_distance"] is None else f"{1000 * n['closest_blade_distance']:.0f} mm"
+    peak = n["peak_force"]
+    closest = "-" if n["closest_blade_distance"] is None else f"{1000 * n['closest_blade_distance']:.0f} mm"
     tiles = [(("passed by the blade" if n["dry_run"] else "of the surface wiped") + planned, f"{100 * n['coverage']:.0f} %"),
-             (f"mean force in the lanes ({f['min']:.0f}-{f['max']:.0f} N)" if f else "largest force near the surface",
-              f"{f['mean']:.1f} N" if f else "no data" if peak is None else f"{peak:.1f} N"),
+             (f"mean force in the lanes ({f['min']:.0f} to {f['max']:.0f} N)" if f else "largest force on the surface",
+              f"{f['mean']:.1f} N" if f else "-" if peak is None else f"{peak:.1f} N"),
              ("closest to the surface", closest) if n["dry_run"] else
-             (f"of the lane time in {BAND[0]:.0f}-{BAND[1]:.0f} N", f"{100 * f['share_in_band']:.0f} %" if f else "no data"),
+             (f"of the lane time in {BAND[0]:.0f}-{BAND[1]:.0f} N", f"{100 * f['share_in_band']:.0f} %" if f else "-"),
              (f"mm/s in the lanes ({1000 * n['max_tcp_speed']:.0f} elsewhere)", "-" if lanes_speed is None else f"{1000 * lanes_speed:.0f}"),
              (f"min:s, {len(n['lanes'])} lane{'s' * (len(n['lanes']) != 1)}", f"{int(n['duration'] // 60)}:{int(n['duration'] % 60):02d}")]
     for i, (label, value) in enumerate(tiles):
