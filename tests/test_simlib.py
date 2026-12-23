@@ -18,6 +18,9 @@ def test_self_collisions_are_checked_through_the_link_meshes():
     m, d = simlib.load_scene(self_collisions=True)
     assert ("link5", "link_base") in simlib.contacts(m, d, simlib.FOLDED_Q)
     assert simlib.contacts(m, d, simlib.WORK_Q) == {("glass", "tool_rubber")}
+    # the camera is part of the tool: here it is 46 mm inside link5, and MoveIt rejects the pose
+    camera_in_link5 = [-2.749, -1.179, -1.888, 2.435, 0.763, 2.841, -1.945]
+    assert ("camera_body", "link5") in simlib.contacts(m, d, camera_in_link5)
 
 
 def test_pd_gravity_holds_the_working_pose():
