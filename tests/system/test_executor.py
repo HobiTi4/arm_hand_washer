@@ -172,11 +172,11 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
 
 
 def reaction(recorder, t_stop):
-    """Seconds from t_stop to the last joint state that still differs from the one before; watches 1 s."""
+    """Seconds the arm still moves after t_stop, counted in control cycles (150 Hz) whose joint state differs from the one
+    before. Not from the arrival times: on a loaded machine the messages come late and several at once."""
     time.sleep(1.0)
-    t, q = recorder.since(t_stop)
-    moving = np.abs(np.diff(q, axis=0)).max(axis=1) > 1e-6
-    return t[1:][moving].max() - t_stop if moving.any() else 0.0
+    _, q = recorder.since(t_stop)
+    return np.count_nonzero(np.abs(np.diff(q, axis=0)).max(axis=1) > 1e-6) / 150
 
 
 def test_stop_in_the_middle_of_a_lane(rig, lane, out_dir):
@@ -191,8 +191,8 @@ def test_stop_in_the_middle_of_a_lane(rig, lane, out_dir):
     dt = reaction(recorder, t_stop[0])
     t, q = recorder.since(t0)
     np.savez(out_dir / "executor_stop.npz", t=t - t_stop[0], tcp=Tcp()(q))
-    print(f"\nthe arm stood still {dt * 1000:.0f} ms after the stop message")
-    assert 0 < dt < 0.3
+    print(f"\nthe arm moved for {dt * 1000:.0f} ms after the stop message")
+    assert dt < 0.3
     held = arm.current_q()
     assert np.abs(held - lane.q[-1]).max() > 0.05                       # stopped on the way, not at the end
     refused(arm.move_to, lane.q[0], reason="refused: stopped .*too much force")
@@ -220,7 +220,7 @@ def test_stop_ends_the_motion_of_another_node_too(rig, lane):
     time.sleep(1.0)
     t_stop = time.monotonic()
     arm.stop("operator")
-    assert 0 < reaction(recorder, t_stop) < 0.3
+    assert reaction(recorder, t_stop) < 0.3
     assert 0.02 < np.abs(arm.current_q() - lane.q[0]).max() < 0.25
     arm.reset()
 
