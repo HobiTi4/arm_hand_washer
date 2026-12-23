@@ -106,6 +106,17 @@ def test_outliers_and_dropouts_do_not_change_the_window():
         assert_close(found, TRUTH)
 
 
+def test_too_few_agreeing_results_are_not_published():
+    """17 of 30 agree and the others are all different (no second window): 18 are needed."""
+    f = WindowFilter(LIMITS)
+    scattered = [replace(TRUTH, width=0.35 + 0.1 * k) for k in range(4)] + [replace(TRUTH, height=0.35 + 0.1 * k) for k in range(6)]
+    scattered += [apply_error(TRUTH, offset_x=0.1 * k) for k in (-3, -2, -1)]
+    for k, w in enumerate(scattered + [TRUTH] * 17):
+        assert f.add(w, k) is None
+    assert f.status == "only 17 of the last 30 results agree"
+    assert [f.add(TRUTH, 30 + k) is not None for k in range(3)] == [False, False, True]     # 18 of 31, 19 of 32, 20 of 33
+
+
 def test_two_alternating_windows_are_never_published():
     rng = np.random.default_rng(0)
     for other in (NEIGHBOUR, replace(TRUTH, kind="board"), replace(TRUTH, width=0.9), apply_error(TRUTH, normal_offset=0.03),
