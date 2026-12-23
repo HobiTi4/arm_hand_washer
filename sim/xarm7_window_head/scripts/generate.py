@@ -490,14 +490,15 @@ def build_scene(s=SCENE, t=TOOL, c=CAMERA):
                   rgba=glass, friction="0.35 0.005 0.0001", **{"class": "world"})
     # frame protrudes `frame_lip` towards the robot (realistic lip the blade must not hit)
     lip = s["frame_lip"]
+    prefix = "board_" if board else ""      # the names tell a window from a board (cv/synth.py labels geoms by name)
     for nm, size, pos in [
         ("frame_top", (fd/2, gw/2 + fw, fw/2), (-lip + fd/2, 0, gb + gh + fw/2)),
         ("frame_bottom", (fd/2, gw/2 + fw, fw/2), (-lip + fd/2, 0, gb - fw/2)),
         ("frame_left", (fd/2, fw/2, gh/2), (-lip + fd/2, gw/2 + fw/2, zc)),
         ("frame_right", (fd/2, fw/2, gh/2), (-lip + fd/2, -gw/2 - fw/2, zc))]:
-        ET.SubElement(win, "geom", name=nm, type="box", size=fmt(size), pos=fmt(pos), rgba=frame, **{"class": "world"})
+        ET.SubElement(win, "geom", name=prefix + nm, type="box", size=fmt(size), pos=fmt(pos), rgba=frame, **{"class": "world"})
     sd, st = s["sill_depth"], s["sill_thickness"]
-    ET.SubElement(win, "geom", name="tray" if board else "sill", type="box", size=f"{sd/2} {gw/2 + fw + s['sill_overhang']} {st/2}",
+    ET.SubElement(win, "geom", name="board_frame_tray" if board else "sill", type="box", size=f"{sd/2} {gw/2 + fw + s['sill_overhang']} {st/2}",
                   pos=f"{-lip - sd/2 + fd:.4f} 0 {gb - fw - st/2:.4f}", rgba=sill, **{"class": "world"})
     if board:
         wm, wt = s["wall_margin"], s["wall_thickness"]

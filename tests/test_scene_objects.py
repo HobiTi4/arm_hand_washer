@@ -13,10 +13,11 @@ from window_washer.strokes import wipe_strokes
 from window_washer.window import Window
 
 # computed box -> MJCF geom (the MJCF's frame_left is at world +y, i.e. window -x)
-GEOMS = {"window_frame_top": "frame_top", "window_frame_bottom": "frame_bottom", "window_frame_pos_x": "frame_right",
-         "window_frame_neg_x": "frame_left", "window_glass": "glass", "stand": "stand"}
-WINDOW_GEOMS = {**GEOMS, "window_sill": "sill"}
-BOARD_GEOMS = {**GEOMS, "window_tray": "tray", "window_wall": "wall"}
+WINDOW_GEOMS = {"window_frame_top": "frame_top", "window_frame_bottom": "frame_bottom", "window_frame_pos_x": "frame_right",
+                "window_frame_neg_x": "frame_left", "window_sill": "sill", "window_glass": "glass", "stand": "stand"}
+BOARD_GEOMS = {"window_frame_top": "board_frame_top", "window_frame_bottom": "board_frame_bottom",
+               "window_frame_pos_x": "board_frame_right", "window_frame_neg_x": "board_frame_left",
+               "window_tray": "board_frame_tray", "window_wall": "wall", "window_glass": "glass", "stand": "stand"}
 MOVED = dict(distance=0.82, width=0.9, height=0.63, center_height=0.31, offset_y=0.17, yaw_deg=11, tilt_deg=-7, stand_height=0.62)
 SCENES = {   # name -> (kind, make_scene arguments, or None = the generated files)
     "window": ("window", None), "board": ("board", None),

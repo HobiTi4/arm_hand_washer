@@ -48,7 +48,7 @@ cd scripts
 
 З Python: `make_scene(out_dir, kind, distance, width, height, center_height, offset_y, yaw_deg, tilt_deg, stand_height)`, повертає шляхи `mjcf`, `window`, `surroundings`. Довжини в метрах, у кадрі `link_base`: `distance` — від осі основи руки вперед до центра поверхні, `offset_y` — ліворуч (якщо дивитися з боку робота), `center_height` — висота центра над основою руки. `yaw_deg > 0` наближає до робота лівий край, `tilt_deg > 0` — верхній (так само, як у `window_manual`). `stand_height` — висота основи руки над підлогою.
 
-В обох видах сцен поверхня зветься `glass`, тіло навколо неї — `window`, центр поверхні — site `glass_center`, тож контакт і сила читаються однаково. Стіна є тільки за дошкою; стіну навколо вікна знає лише MoveIt (`scene_objects`).
+В обох видах сцен поверхня зветься `glass`, тіло навколо неї — `window`, центр поверхні — site `glass_center`, тож контакт і сила читаються однаково. Рама вікна — `frame_*` і `sill`, рама дошки — `board_frame_*` (полиця — `board_frame_tray`): за цими назвами симульована камера відрізняє дошку від вікна. Стіна є тільки за дошкою; стіну навколо вікна знає лише MoveIt (`scene_objects`).
 
 ## Інструмент
 

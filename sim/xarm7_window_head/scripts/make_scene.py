@@ -5,7 +5,7 @@
     paths = make_scene(tmp_path, "board", distance=0.8, yaw_deg=10)
 
 Writes into out_dir (whatever is not given is as in the generated scene of that kind, SCENE or BOARD in generate.py):
-    scene.xml           MJCF, for simlib.load_scene or the MuJoCo arm; same body, geom and site names as scene_window.xml
+    scene.xml           MJCF, for simlib.load_scene or the MuJoCo arm; names as in scene_window.xml or scene_board.xml
     window.yaml         ground truth of the surface, for window_source (window_file) and Window.from_yaml
     surroundings.yaml   frame, sill or tray, stand, for scene_objects (scene_file)
 """

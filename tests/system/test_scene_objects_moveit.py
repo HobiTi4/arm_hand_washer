@@ -84,7 +84,7 @@ def surface_states(paths):
     targets = {  # TCP in window axes (u, v, normal), orientation, MuJoCo geoms hit, MoveIt objects hit
         "blade_3mm_deep": ((0, 0, -0.003), press, {"glass"}, None),
         "blade_20mm_deep": ((0, 0, -0.020), press, {"glass", *wall}, ("window_glass_limit", "window_wall")),
-        "blade_on_shelf": ((0, -top - 0.01, 0.04), down, {"tray" if board else "sill"}, ("window_tray" if board else "window_sill",)),
+        "blade_on_shelf": ((0, -top - 0.01, 0.04), down, {"board_frame_tray" if board else "sill"}, ("window_tray" if board else "window_sill",)),
         "blade_above_frame": ((0.1, top + 0.02, -0.03), press, wall, ("window_wall" if board else "window_wall_top",)),
     }
     targets = {name: (base + win.to_frame(u, v) + z * win.normal, *rest) for name, ((u, v, z), *rest) in targets.items()}
