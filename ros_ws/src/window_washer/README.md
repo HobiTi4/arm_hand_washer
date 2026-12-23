@@ -62,6 +62,7 @@ ros2 topic echo /window --once
 | `window_frame_top`, `window_frame_bottom`, `window_frame_pos_x`, `window_frame_neg_x` | бруски рами навколо скла (`pos_x`/`neg_x` — за знаком осі x вікна) |
 | `window_sill` | підвіконня під нижнім бруском |
 | `window_glass` | скло (тонкий бокс за поверхнею) |
+| `window_glass_limit` | такий самий бокс на 10 мм глибше (`PRESS_LIMIT`): далі інструмент не пройде |
 | `stand` | стійка під `link_base` |
 
 Стійку вузол додає один раз на старті, а об'єкти вікна замінює на кожне повідомлення `/window`. Скло в сцені є, але інструменту (`other_geometry_link`, лінк `add_other_geometry` з xarm_ros2) дозволено його торкатися в allowed collision matrix: лезо притискається до скла на кілька мм. Решта руки крізь скло пройти не може. Так само дозволено `link_base` ↔ `stand`: рука стоїть на стійці.
