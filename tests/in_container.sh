@@ -7,11 +7,13 @@
 # At most ARM_ROS_SLOTS (default 3) containers run at once on this machine: each one with MoveIt needs ~1 GB.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+[ $# -le 1 ] || { echo "quote the command: $0 '<command>'" >&2; exit 2; }     # otherwise only its first word would run
 image="${ARM_ROS_IMAGE:-ghcr.io/hobiti4/arm-ros:jazzy}"
 cmd="${1:-python3 -m pytest -p no:cacheprovider -q -rs tests/system && cd ros_ws && colcon --log-base /tmp/log test --build-base /tmp/build --install-base /tmp/install --event-handlers console_direct- && colcon --log-base /tmp/log test-result --test-result-base /tmp/build --verbose}"
 
 locks="$(cd "$root" && git rev-parse --path-format=absolute --git-common-dir)"
 got=""
+command -v flock >/dev/null || got=none        # macOS has no flock: no queue there
 while [ -z "$got" ]; do
     for i in $(seq "${ARM_ROS_SLOTS:-3}"); do
         exec 9>"$locks/arm-ros-slot-$i.lock"
