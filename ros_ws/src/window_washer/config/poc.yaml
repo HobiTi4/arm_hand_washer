@@ -1,6 +1,6 @@
 # All parameters of a wiping run in one file, loaded by every node (ros2 parameter file). Units: m, rad, s, N, kg.
 # The defaults are safe: the arm follows the lanes 5 cm OFF the surface. Contact only happens if the operator sets
-# press_depth >= 0.
+# press_depth >= 0.0. Always write a decimal point (0.0, not 0): ROS rejects an integer where a decimal number is expected.
 /**:
   ros__parameters:
     # --- motion
