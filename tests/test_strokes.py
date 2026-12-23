@@ -86,7 +86,7 @@ def test_drag_angle_tilts_the_blade_about_its_own_axis(drag):
     R = wipe_strokes(win, drag_deg=drag)[0][1].rotation
     assert np.allclose(R[:, 0], R0[:, 0])                                 # blade axis unchanged
     assert math.degrees(math.acos(np.clip(R[:, 2] @ R0[:, 2], -1, 1))) == pytest.approx(abs(drag))
-    # positive drag tips tcp z towards the wiping direction (-window y)
+    # positive drag tips tcp z towards the wiping direction (-window y): the rubber edge leads, the blade body follows
     assert np.sign(R[:, 2] @ -win.rotation[:, 1]) == np.sign(drag)
 
 
