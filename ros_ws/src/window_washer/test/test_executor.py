@@ -3,6 +3,7 @@ further motion. The real controller and MoveIt are in tests/system/test_executor
 import ctypes
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,6 +21,7 @@ from window_washer.contact_force import JOINTS
 from window_washer.executor import ArmError, ArmExecutor
 from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 
+POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
 LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
 
 
@@ -63,7 +65,7 @@ class FakeController:
 @pytest.fixture
 def rig():
     rclpy.init()
-    node = rclpy.create_node("test_executor")
+    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
     controller, arm = FakeController(node), ArmExecutor(node)
     executor = MultiThreadedExecutor(8)
     executor.add_node(node)

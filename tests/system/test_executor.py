@@ -4,19 +4,23 @@ glass or in a scene that is not the current window."""
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import simlib
+import yaml
 from helpers import start, stop
 from lanes import make_lane
 from window_washer.contact_force import ArmModel
+from window_washer.safety import check_transfer
 from window_washer.scene_objects import stand_box
 from window_washer.topics import STOP_TOPIC, format_state
 from window_washer.window import Window
 from window_washer.window_error import apply_error
 from window_washer.wipe_plan import LanePath, WipePlan
 
+POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 WINDOW = Window.from_yaml(simlib.WINDOW_SIM)
 # start configurations of the test lanes, found by random search (make_lane without `near`)
 NEAR = {0.085: [-2.01, 0.59, 1.83, 0.37, -0.34, -1.36, -1.98], 0.255: [-2.13, 0.92, 1.51, 0.70, -0.95, -0.97, -1.77]}
@@ -89,7 +93,7 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "scene_objects"], **out),
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
-    node = rclpy.create_node("test_executor")
+    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
     arm, recorder = ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
@@ -146,8 +150,25 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
     for l, part in zip(lanes, parts[1::2], strict=True):
         assert np.abs(part[0] - l.q[0]).max() < 0.005 and np.abs(part[-1] - l.q[-1]).max() < 1e-3
     assert max(errors) < 0.002
-    assert min(gaps) > 0.009
+    assert min(gaps) > 0.01
     assert 0.03 < max(speeds) <= 0.04                                   # transfer_speed
+
+
+def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
+    """From home to a lane the straight joint path passes 7 cm behind the glass. MoveIt lets the tool 10 mm into the glass
+    (for the lanes), but every single plan for a transfer has to stay in front of it."""
+    from window_washer import executor
+    arm, *_ = rig
+    home = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"]
+    gaps = []
+
+    def noted(t, q, *args):
+        gaps.append(arm._blade_gap(q))
+        return check_transfer(t, q, *args)
+    monkeypatch.setattr(executor, "check_transfer", noted)
+    arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
+    assert len(gaps) >= 2 and min(gaps) > 0.01
 
 
 def reaction(recorder, t_stop):

@@ -40,7 +40,8 @@ from window_washer_msgs.msg import Window as WindowMsg
 from window_washer.contact_force import JOINTS, ArmModel
 from window_washer.scene_objects import Box, load_params, stand_box, window_boxes
 from window_washer.scene_objects_node import collision_object
-from window_washer.strokes import BLADE_LENGTH
+from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_transfer
+from window_washer.safety_monitor import read_limits
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
@@ -51,7 +52,7 @@ AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's f
 PATH_TOLERANCE = 0.1             # [rad] per joint: the controller aborts if the arm is that far from the path (blocked)
 GOAL_TOLERANCE = 0.01            # [rad] per joint at the end of a path
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
-OFF_SURFACE = 0.01               # [m] a transfer keeps the tool at least this far in front of the surface
+OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
 PLANS = 8                        # per transfer: MoveIt plans at random, some plans fail and some make large detours
 _ERROR_NAMES = {v: n for n in dir(MoveItErrorCodes) if n.isupper() and isinstance(v := getattr(MoveItErrorCodes, n), int)}
@@ -65,14 +66,15 @@ class ArmExecutor:
     def __init__(self, node):
         self.node = node
         share = get_package_share_directory("window_washer_description")
+        self._limits = read_limits(node)                   # ValueError without config/poc.yaml
         self.transfer_speed = _parameter(node, "transfer_speed", 0.04)
-        max_tcp_speed = _parameter(node, "max_tcp_speed", 0.05)
-        if not 0 < self.transfer_speed <= max_tcp_speed:
-            raise ValueError(f"transfer_speed {self.transfer_speed} must be > 0 and <= max_tcp_speed {max_tcp_speed}")
+        if not 0 < self.transfer_speed <= self._limits.max_tcp_speed:
+            raise ValueError(f"transfer_speed {self.transfer_speed} must be > 0 and <= max_tcp_speed {self._limits.max_tcp_speed}")
         # the surroundings scene_objects puts around the window: the same file as for that node
         self._surroundings = load_params(_parameter(node, "scene_file", os.path.join(share, "config", "scene_sim.yaml")))
         self._stand = stand_box(self._surroundings.pop("stand_size"))
-        self._model = ArmModel(os.path.join(share, "mjcf", "xarm7_tool.xml"))      # world = link_base
+        model = os.path.join(share, "mjcf", "xarm7_tool.xml")
+        self._model, self._kin = ArmModel(model), SafetyModel(model)                # TCP speeds, safety checks
         self._stopped = None                               # reason of the stop; None = motions are allowed
         self._joints = (float("-inf"), None)               # (time of arrival, q)
         self._window = None
@@ -249,14 +251,9 @@ class ArmExecutor:
             self._scene_checked = time.monotonic()
 
     def _blade_gap(self, qs):
-        """Smallest distance [m] of the blade's ends in front of the surface's plane over the poses qs; < 0 = behind it."""
-        gap = np.inf
-        for q in qs:
-            self._model.evaluate(q)
-            d, site = self._model.d, self._model.site
-            ends = d.site_xpos[site] + np.outer([-BLADE_LENGTH / 2, BLADE_LENGTH / 2], d.site_xmat[site][[0, 3, 6]])
-            gap = min(gap, ((ends - self._window.position) @ self._window.normal).min())
-        return gap
+        """Smallest distance [m] of the blade in front of the surface's plane over the poses qs; < 0 = behind it."""
+        tcp, blade, _ = self._kin.path(qs)
+        return -blade_depth(self._window, tcp, blade).max()
 
     def _plan_transfer(self, start, goal):
         """Collision-free timed trajectory from MoveIt, slowed down to transfer_speed. The arm does not move here.
@@ -287,12 +284,14 @@ class ArmExecutor:
             trajectory = result.planned_trajectory.joint_trajectory
             if result.error_code.val != MoveItErrorCodes.SUCCESS:
                 why = f"MoveIt says {_ERROR_NAMES.get(result.error_code.val, result.error_code.val)}"
-            elif self._blade_gap([p.positions for p in trajectory.points]) < OFF_SURFACE / 2:   # MoveIt's word, checked
-                why = "MoveIt's path comes too close to the surface"
-            else:
-                self._slow_down(trajectory)
-                if best is None or _duration(trajectory) < _duration(best):
-                    best = trajectory
+                continue
+            self._slow_down(trajectory)
+            problems = check_transfer([_seconds(p.time_from_start) for p in trajectory.points],
+                                      [p.positions for p in trajectory.points], self._window, self._limits, self._kin)
+            if problems:
+                why = "; ".join(problems)
+            elif best is None or _duration(trajectory) < _duration(best):
+                best = trajectory
         if best is None:
             raise ArmError(f"no transfer found in {PLANS} plans, the last one: {why} (is the start or the end too close to "
                            "the surface, its frame or the stand?)")
