@@ -10,6 +10,7 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Vector3, Wrench, WrenchStamped
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
@@ -23,7 +24,8 @@ class ContactMonitor(Node):
         super().__init__("contact_monitor")
         share = get_package_share_directory("window_washer_description")
         model_path = self.declare_parameter("model_path", os.path.join(share, "mjcf", "xarm7_tool.xml")).value
-        self.frame_id = self.declare_parameter("frame_id", "link_tcp").value     # xarm_ros2 TCP link
+        # link_tcp (xarm_ros2) is the same frame as tool_tcp (MJCF), in which ArmModel computes the wrench
+        self.frame_id = self.declare_parameter("frame_id", "link_tcp").value
         self.damping = self.declare_parameter("damping", 1e-3).value
         self.log_period = self.declare_parameter("log_period", 1.0).value
         self.model = ArmModel(model_path)
@@ -58,7 +60,7 @@ def main():
     node = ContactMonitor()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

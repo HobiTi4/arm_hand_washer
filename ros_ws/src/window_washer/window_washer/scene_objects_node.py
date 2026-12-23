@@ -2,7 +2,8 @@
 
 The stand is added once at start; the window objects are replaced on every /window message. The squeegee tool is
 allowed to touch the glass (the blade presses a few mm into it), and link_base to sit on the stand.
-Parameters default from window_washer_description/config/scene_sim.yaml.
+The sizes of the frame, sill, glass and stand come from the `scene_file` parameter (default:
+window_washer_description/config/scene_sim.yaml).
 """
 import os
 
@@ -11,6 +12,7 @@ from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Point, Pose, Quaternion
 from moveit_msgs.msg import AllowedCollisionEntry, CollisionObject, PlanningScene, PlanningSceneComponents
 from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 from window_washer_msgs.msg import Window as WindowMsg
@@ -47,17 +49,13 @@ def allow_collision(acm, a, b):
 class SceneObjects(Node):
     def __init__(self):
         super().__init__("scene_objects")
-        p = load_params(os.path.join(get_package_share_directory("window_washer_description"), "config",
-                                     "scene_sim.yaml"))
-        for name, value in p.items():
-            self.declare_parameter(name, value)
-        self.declare_parameter("tool_link", "other_geometry_link")   # xarm_ros2 add_other_geometry
-        self.declare_parameter("base_link", "link_base")
+        default_file = os.path.join(get_package_share_directory("window_washer_description"), "config", "scene_sim.yaml")
+        self.window_params = load_params(self.declare_parameter("scene_file", default_file).value)
+        self.stand_size = self.window_params.pop("stand_size")       # the rest are window_boxes arguments
+        self.tool_link = self.declare_parameter("tool_link", "other_geometry_link").value   # xarm_ros2 add_other_geometry
+        self.base_link = self.declare_parameter("base_link", "link_base").value
         self.get_scene = self.create_client(GetPlanningScene, "/get_planning_scene")
         self.apply_scene = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
-
-    def param(self, name):
-        return self.get_parameter(name).value
 
     def call(self, client, request):
         """Blocking service call; only before spinning (from main)."""
@@ -73,21 +71,18 @@ class SceneObjects(Node):
         req = GetPlanningScene.Request()
         req.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
         acm = self.call(self.get_scene, req).scene.allowed_collision_matrix
-        base, tool = self.param("base_link"), self.param("tool_link")
-        allow_collision(acm, base, "stand")
-        allow_collision(acm, tool, "window_glass")
-        stand = stand_box(self.param("stand_size"), base)
+        allow_collision(acm, self.base_link, "stand")
+        allow_collision(acm, self.tool_link, "window_glass")
+        stand = stand_box(self.stand_size, self.base_link)
         scene = PlanningScene(is_diff=True, allowed_collision_matrix=acm)
         scene.robot_state.is_diff = True
         scene.world.collision_objects = [collision_object(stand)]
         ok = self.call(self.apply_scene, ApplyPlanningScene.Request(scene=scene)).success
-        self.get_logger().info(f"stand {stand.size.round(3).tolist()} under {base}: {'ok' if ok else 'FAILED'}")
+        self.get_logger().info(f"stand {stand.size.round(3).tolist()} under {self.base_link}: {'ok' if ok else 'FAILED'}")
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS)
 
     def on_window(self, msg):
-        boxes = window_boxes(from_msg(msg), *(self.param(n) for n in (
-            "frame_width", "frame_depth", "frame_lip", "sill_depth", "sill_thickness", "sill_overhang",
-            "glass_thickness")))
+        boxes = window_boxes(from_msg(msg), **self.window_params)
         scene = PlanningScene(is_diff=True)
         scene.robot_state.is_diff = True
         scene.world.collision_objects = [collision_object(b) for b in boxes]   # same ids: replace the previous
@@ -103,7 +98,7 @@ def main():
     try:
         node.start()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

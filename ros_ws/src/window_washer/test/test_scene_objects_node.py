@@ -1,9 +1,10 @@
-"""Message helpers of the scene_objects node (needs moveit_msgs: runs under colcon test)."""
+"""The scene_objects node's message helpers and scene_file parameter (needs moveit_msgs: runs under colcon test)."""
 import numpy as np
+import rclpy
 from moveit_msgs.msg import AllowedCollisionEntry, AllowedCollisionMatrix, CollisionObject
 
 from window_washer.scene_objects import Box
-from window_washer.scene_objects_node import allow_collision, collision_object
+from window_washer.scene_objects_node import SceneObjects, allow_collision, collision_object
 
 
 def test_collision_object_is_the_box():
@@ -25,3 +26,18 @@ def test_allow_collision_adds_names_and_keeps_entries():
     assert acm.entry_names == ["link1", "link2", "stand"]
     assert [list(e.enabled) for e in acm.entry_values] == [[False, True, True], [True, False, False],
                                                           [True, False, False]]
+
+
+def test_sizes_come_from_the_scene_file(tmp_path):
+    path = tmp_path / "scene.yaml"
+    path.write_text("frame: {width: 0.07, depth: 0.08, lip: 0.02}\nglass: {thickness: 0.004}\n"
+                    "sill: {depth: 0.3, thickness: 0.04, overhang: 0.1}\nstand: {size: [0.4, 0.5, 0.9]}\n")
+    rclpy.init(args=["--ros-args", "-p", f"scene_file:={path}"])
+    try:
+        node = SceneObjects()
+        assert node.stand_size == [0.4, 0.5, 0.9]
+        assert node.window_params == dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_thickness=0.004,
+                                          sill_depth=0.3, sill_thickness=0.04, sill_overhang=0.1)
+        node.destroy_node()
+    finally:
+        rclpy.try_shutdown()

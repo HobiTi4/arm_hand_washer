@@ -44,7 +44,7 @@ ros2 topic echo /window --once
 
 - Вхід: `/joint_states` — позиції й `effort` суглобів joint1..joint7. На справжній руці `effort` — це оцінка моменту контролером xArm зі струмів двигунів (припущення, треба підтвердити на руці).
 - Вихід: `/contact_wrench_estimate` (`geometry_msgs/WrenchStamped`) — сила й момент, з якими інструмент діє на скло, у кадрі TCP; `force.z` — нормальна сила притиску, Н. Середню нормальну силу вузол пише в лог раз на `log_period`.
-- Параметри: `model_path` (типово `share/window_washer_description/mjcf/xarm7_tool.xml`, встановлюється з `sim/`), `frame_id` (`link_tcp`), `damping` (1e-3), `log_period` (1.0 с).
+- Параметри: `model_path` (типово `share/window_washer_description/mjcf/xarm7_tool.xml`, встановлюється з `sim/`), `frame_id` (`link_tcp` з xarm_ros2 — той самий кадр, що `tool_tcp` у MJCF), `damping` (1e-3), `log_period` (1.0 с).
 - Запуск: `ros2 run window_washer contact_monitor`.
 
 Точність у симуляції (`tests/system/test_contact_force_sim.py`, лезо горизонтально, притиск 0–24 Н):
@@ -65,7 +65,20 @@ ros2 topic echo /window --once
 
 Стійку вузол додає один раз на старті, а об'єкти вікна замінює на кожне повідомлення `/window`. Скло в сцені є, але інструменту (`other_geometry_link`, лінк `add_other_geometry` з xarm_ros2) дозволено його торкатися в allowed collision matrix: лезо притискається до скла на кілька мм. Решта руки крізь скло пройти не може. Так само дозволено `link_base` ↔ `stand`: рука стоїть на стійці.
 
-Розміри (`window_washer/scene_objects.py` рахує бокси без ROS) — параметри вузла: `frame_width`, `frame_depth`, `frame_lip` (наскільки рама виступає зі скла до руки), `sill_depth`, `sill_thickness`, `sill_overhang`, `glass_thickness` (0 — без скла), `stand_size` [x, y, z], а також `tool_link`, `base_link`. Типові значення — зі сцени симуляції: `generate.py` пише їх у `window_washer_description/config/scene_sim.yaml`.
+| Параметр | Типово | Що це |
+|---|---|---|
+| `scene_file` | `window_washer_description/config/scene_sim.yaml` | розміри рами, підвіконня, скла і стійки |
+| `tool_link` | `other_geometry_link` | лінк інструмента, якому дозволено торкатися скла |
+| `base_link` | `link_base` | лінк основи руки, під яким стоїть стійка |
+
+Типовий файл описує сцену симуляції, його пише `generate.py`. Для іншого вікна зробіть копію, впишіть свої розміри в метрах і передайте шлях у `scene_file`:
+
+- `frame` — бруски рами: `width`, `depth`, `lip` (наскільки рама виступає зі скла до руки);
+- `glass` — `thickness` (0 — без скла);
+- `sill` — підвіконня: `depth`, `thickness`, `overhang` (наскільки виходить за раму з кожного боку);
+- `stand` — `size` [x, y, z].
+
+Бокси за цими розмірами рахує `window_washer/scene_objects.py` (без ROS).
 
 Запуск з fake hardware (у контейнері без RViz — `show_rviz:=false`):
 
