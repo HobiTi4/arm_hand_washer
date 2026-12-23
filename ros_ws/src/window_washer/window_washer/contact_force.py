@@ -1,6 +1,6 @@
 """Contact force at the TCP estimated from joint torques (no F/T sensor on the arm). Monitor only.
 
-tau_ext = tau_measured - tau_model(q, qd)          external joint torques
+tau_ext = tau_measured - tau_model(q, qd)          external joint torques; tau_model: gravity, Coriolis, joint damping
 tau_ext = J^T w   ->   w = (J J^T + l^2 I)^-1 J tau_ext   damped least squares
 
 The returned wrench [fx fy fz mx my mz] is what the tool applies to the environment, at the TCP, in the TCP frame:
@@ -24,7 +24,7 @@ def normal_force(wrench):
 
 
 class ArmModel:
-    """Jacobian of the TCP and gravity/Coriolis torques of the arm + tool from a MuJoCo model (e.g. xarm7_tool.xml).
+    """Jacobian of the TCP and gravity/Coriolis/joint damping torques of the arm + tool from a MuJoCo model (e.g. xarm7_tool.xml).
 
     Joints are joint1..joint7; any other dof (the blade compliance slide) is held at 0. `model` is a path or an MjModel.
     """
@@ -50,7 +50,8 @@ class ArmModel:
         self._mj.mj_jacSite(self.m, self.d, J[:3], J[3:], self.site)
         R = self.d.site_xmat[self.site].reshape(3, 3)
         J_tcp = np.vstack([R.T @ J[:3, self.dadr], R.T @ J[3:, self.dadr]])
-        return self.d.qfrc_bias[self.dadr].copy(), J_tcp
+        # the motors also overcome the joint damping (qfrc_passive = -damping * qd), several N at the TCP while wiping
+        return (self.d.qfrc_bias - self.d.qfrc_passive)[self.dadr], J_tcp
 
     def wrench(self, q, tau_measured, qd=None, damping=1e-3):
         """Tool -> environment wrench at the TCP, in the TCP frame, from measured joint torques."""

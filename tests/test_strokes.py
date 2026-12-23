@@ -86,7 +86,7 @@ def test_drag_angle_tilts_the_blade_about_its_own_axis(drag):
     R = wipe_strokes(win, drag_deg=drag)[0][1].rotation
     assert np.allclose(R[:, 0], R0[:, 0])                                 # blade axis unchanged
     assert math.degrees(math.acos(np.clip(R[:, 2] @ R0[:, 2], -1, 1))) == pytest.approx(abs(drag))
-    # positive drag tips tcp z towards the wiping direction (-window y)
+    # positive drag tips tcp z towards the wiping direction (-window y): the rubber edge leads, the blade body follows
     assert np.sign(R[:, 2] @ -win.rotation[:, 1]) == np.sign(drag)
 
 
@@ -116,6 +116,8 @@ def test_default_press_depth_is_5mm():
     dict(width=0.8, height=1.0, press_depth=-0.001),
     dict(width=0.8, height=1.0, approach_dist=0.0),
     dict(width=0.8, height=1.0, blade_length=0.0),
+    *(dict(width=0.8, height=1.0, **{name: math.nan})
+      for name in ("press_depth", "approach_dist", "overlap", "edge_margin", "drag_deg")),
 ])
 def test_impossible_input_raises(kwargs):
     win = Window(np.zeros(3), np.eye(3), kwargs.pop("width"), kwargs.pop("height"))

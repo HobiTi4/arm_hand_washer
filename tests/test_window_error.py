@@ -1,4 +1,6 @@
 """The known window error of the simulated window source (window_washer.window_error)."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from simlib import WINDOW_SIM
@@ -8,7 +10,7 @@ from window_washer.window_error import apply_error, axis_angle_matrix
 
 @pytest.fixture
 def win():
-    return Window.from_yaml(WINDOW_SIM)
+    return replace(Window.from_yaml(WINDOW_SIM), frame_id="camera_link")   # not the default: a lost frame_id shows
 
 
 def angle_deg(a, b):

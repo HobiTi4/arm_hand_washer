@@ -53,14 +53,17 @@ def test_publishes_ground_truth_latched(ros):
     assert (win.width, win.height) == pytest.approx((truth.width, truth.height))
 
 
-def test_publishes_with_error(ros):
+def test_publishes_with_error(ros, tmp_path):
     from window_washer.window import Window
     from window_washer.window_error import apply_error
     from window_washer.window_msg import from_msg
-    truth = Window.from_yaml(WINDOW_SIM)
+    window_file = tmp_path / "window.yaml"            # another frame_id than the default: a lost one shows
+    window_file.write_text(WINDOW_SIM.read_text().replace("link_base", "camera_link"))
+    truth = Window.from_yaml(window_file)
     error = dict(normal_offset=0.03, offset_x=-0.01, offset_y=0.02, tilt_deg=5.0, tilt_axis_deg=30.0)
-    win = from_msg(receive_window(ros, {"window_file": str(WINDOW_SIM), **error}))
+    win = from_msg(receive_window(ros, {"window_file": str(window_file), **error}))
     expected = apply_error(truth, **error)
+    assert win.frame_id == "camera_link"
     assert np.allclose(win.position, expected.position, atol=1e-9)
     assert np.allclose(win.rotation, expected.rotation, atol=1e-9)
     assert np.allclose(truth.rotation.T @ (win.position - truth.position), [-0.01, 0.02, 0.03])

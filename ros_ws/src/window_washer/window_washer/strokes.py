@@ -5,9 +5,11 @@ glass surface and the blade compliance turns that into force (4000 N/m: 5 mm ~ 2
 
 TCP frame (config/tool.yaml; tool_tcp in the MJCF and link_tcp in xarm_ros2 are this same frame): x along the blade,
 z into the glass. In contact TCP z = -window normal, TCP x = -window x, so TCP y = +window y (up). With this choice
-the flange sits below the blade and leads it on the way down, i.e. the blade is dragged like a hand-held squeegee
-(as simlib.WORK_Q).
+the flange sits below the blade and leads it on the way down (as simlib.WORK_Q); that comes from the bend in the tool
+and says nothing about the rubber.
 `drag_deg` turns the tool about TCP x (right hand): a positive angle tips TCP z towards -window y, the wiping direction.
+The rubber edge then goes first and the blade body follows: the rubber is pushed, like a scraper. A negative angle drags
+the edge behind the blade body, like a hand-held squeegee.
 """
 from dataclasses import dataclass
 import math
@@ -15,8 +17,8 @@ import math
 import numpy as np
 
 BLADE_LENGTH = 0.250      # [m] TOOL["blade_length"] in sim/xarm7_window_head/scripts/generate.py
-# Default drag: without it the tool stem hits the window sill in the last ~4 cm of every lane (scene check in
-# tests/system/test_strokes_sim.py).
+# Default drag: only for clearance, not for wiping quality. Without it the tool stem hits the window sill in the last
+# ~4 cm of every lane (scene check in tests/system/test_strokes_sim.py).
 DRAG_DEG = 10.0
 # Default distance off the glass before and after a stroke: at the bottom of the inner lanes the wrist is next to
 # the robot stand, and 2 cm is as far as the arm can back off there (5 mm press + 15 mm of air).
@@ -69,6 +71,8 @@ def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_
     (`approach_dist` off the glass at the lane bottom). The TCP and the blade ends stay `edge_margin` inside the glass.
     Poses are in window.frame_id.
     """
+    if not np.isfinite([blade_length, press_depth, approach_dist, overlap, edge_margin, drag_deg]).all():
+        raise ValueError("stroke parameters must be finite")
     if press_depth < 0 or approach_dist <= 0:
         raise ValueError("press_depth must be >= 0 and approach_dist > 0")
     v_top, v_bottom = window.height / 2 - edge_margin, -window.height / 2 + edge_margin

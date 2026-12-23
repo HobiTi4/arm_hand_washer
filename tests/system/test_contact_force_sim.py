@@ -71,6 +71,21 @@ def test_estimate_matches_the_contact_force(pressed, out_dir):
         assert abs(r["noise_mean"] - r["true"]) < 1.5 and 1.0 < r["noise_std"] < 10.0
 
 
+def test_moving_arm_without_contact_estimates_zero():
+    """Free motion at wiping speed: the motor torques (MuJoCo inverse dynamics) hold no contact force."""
+    m = mujoco.MjModel.from_xml_path(str(simlib.TOOL_XML))
+    d = mujoco.MjData(m)
+    d.qpos[:7] = simlib.WORK_Q
+    mujoco.mj_forward(m, d)
+    J = np.zeros((6, m.nv))
+    mujoco.mj_jacSite(m, d, J[:3], J[3:], m.site("tool_tcp").id)
+    qd = np.linalg.pinv(J[:, :7]) @ [0, 0, -0.2, 0, 0, 0]       # TCP straight down at 200 mm/s
+    d.qvel[:7], d.qacc[:] = qd, 0.0                            # constant speed
+    mujoco.mj_inverse(m, d)
+    w = ArmModel(str(simlib.TOOL_XML)).wrench(simlib.WORK_Q, d.qfrc_inverse[:7], qd)
+    assert np.abs(w[:3]).max() < 0.05
+
+
 def test_no_contact_estimates_zero():
     _, d, q, tau, f_true = press(-0.030)                       # stops 30 mm in front of the glass
     assert d.ncon == 0 and f_true == 0.0
