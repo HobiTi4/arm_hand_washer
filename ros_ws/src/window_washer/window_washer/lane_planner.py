@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from window_washer.strokes import BLADE_LENGTH, wipe_strokes
+from window_washer.strokes import APPROACH_DIST, BLADE_LENGTH, wipe_strokes
 from window_washer.wipe_plan import LanePath, WipePlan
 
 JOINT_MARGIN = 0.08          # [rad] kept from every joint limit; more is preferred
@@ -34,20 +34,21 @@ class PlanningError(RuntimeError):
     """No part of the surface can be wiped from here."""
 
 
-def plan_wipe(window, is_valid, arm, press_depth, speed, q_ref):
+def plan_wipe(window, is_valid, arm, press_depth, speed, q_ref, approach_dist=APPROACH_DIST):
     """WipePlan for `window` (window.Window in link_base).
 
     is_valid(q) -> bool: no collision at joint positions q (7,), the blade on the surface not counted; it is called up
     to a few thousand times. arm: kinematics.ArmKinematics. press_depth [m], negative = off the surface (dry run);
-    speed [m/s] of the TCP along the lanes; q_ref (7,): where the arm is now.
+    speed [m/s] of the TCP along the lanes; q_ref (7,): where the arm comes from (home_q). approach_dist [m]: see
+    strokes.wipe_strokes.
     Raises ValueError for impossible input and PlanningError if no lane can be reached.
     """
     if window.frame_id != "link_base":
         raise ValueError(f"the window must be given in link_base, not in {window.frame_id!r}")
-    if not 0 < speed < math.inf or not math.isfinite(press_depth):
-        raise ValueError(f"impossible speed {speed} m/s or press_depth {press_depth} m")
+    if not 0 < speed < math.inf:
+        raise ValueError(f"impossible speed {speed} m/s")
     rng = np.random.default_rng(0)                          # the same window always gives the same plan
-    lanes = [_Lane(window, stroke, speed) for stroke in wipe_strokes(window, press_depth=press_depth)]
+    lanes = [_Lane(window, stroke, speed) for stroke in wipe_strokes(window, press_depth=press_depth, approach_dist=approach_dist)]
     for lane in lanes:
         lane.search(arm, is_valid, rng)
     while True:
@@ -189,7 +190,7 @@ class _Lane:
         parts = [(top + self.off, top, APPROACH_SPEED, np.array([c.q_approach, c.q[0]])),
                  (top, bottom, self.speed, c.q),
                  (bottom, bottom + self.off, APPROACH_SPEED, np.array([c.q[-1], c.q_retract]))]
-        t, s, p, q, contact = [np.zeros(1)], [np.zeros(1)], [top[None] + self.off], [c.q_approach[None]], [np.zeros(1, bool)]
+        t, s, p, q, wiping = [np.zeros(1)], [np.zeros(1)], [top[None] + self.off], [c.q_approach[None]], [np.zeros(1, bool)]
         for i, (a, b, speed, q_nodes) in enumerate(parts):
             length = np.linalg.norm(b - a)
             if length < 1e-9:                                # dry run far off the surface: there is no approach
@@ -198,10 +199,10 @@ class _Lane:
             t.append(t[-1][-1] + tk[1:]), s.append(s[-1][-1] + sk[1:])
             p.append(a + sk[1:, None] / length * (b - a))
             q.append(_interpolate(q_nodes, sk[1:] / length))
-            contact.append(np.full(len(tk) - 1, i == 1))
-        t, s, contact = np.concatenate(t), np.concatenate(s), np.concatenate(contact)
-        contact[np.flatnonzero(contact)[0] - 1] = True       # the sample at press_start itself
-        contact[[0, -1]] = False                             # approach and retract, also where they are the ends of the lane
+            wiping.append(np.full(len(tk) - 1, i == 1))
+        t, s, wiping = np.concatenate(t), np.concatenate(s), np.concatenate(wiping)
+        wiping[np.flatnonzero(wiping)[0] - 1] = True       # the sample at press_start itself
+        wiping[[0, -1]] = False                             # approach and retract, also where they are the ends of the lane
         q, ok = arm.ik(np.concatenate(q), np.concatenate(p), self.R)
         speeds = np.diff(q, axis=0) / np.diff(t)[:, None]
         accels = np.diff(speeds, axis=0) / np.diff(t)[1:, None]
@@ -211,7 +212,7 @@ class _Lane:
         check = np.unique(np.r_[np.searchsorted(s, np.arange(0, s[-1], CHECK_STEP)), len(s) - 1])
         if not all(is_valid(x) for x in q[check]):
             return None
-        return LanePath(float(self.u), float(self.v[c.first]), float(self.v[last]), t, q, contact)
+        return LanePath(float(self.u), float(self.v[c.first]), float(self.v[last]), t, q, wiping)
 
 
 def speed_profile(length, speed):

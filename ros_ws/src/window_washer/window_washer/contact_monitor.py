@@ -15,8 +15,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
 from window_washer.contact_force import JOINTS, ArmModel, normal_force
-
-WRENCH_TOPIC = "/contact_wrench_estimate"
+from window_washer.topics import WRENCH_TOPIC
 
 
 class ContactMonitor(Node):
@@ -35,14 +34,16 @@ class ContactMonitor(Node):
         self.get_logger().info(f"model {model_path}, publishing {WRENCH_TOPIC} in {self.frame_id}")
 
     def on_joint_states(self, msg):
-        idx = {n: i for i, n in enumerate(msg.name)}
-        if not all(j in idx for j in JOINTS) or len(msg.effort) != len(msg.name):
+        def joints(values):
+            """joint1..7 of a JointState field, NaN if missing (fake hardware sends NaN efforts itself)."""
+            by_name = dict(zip(msg.name, values, strict=True)) if len(values) == len(msg.name) else {}
+            return np.array([by_name.get(j, np.nan) for j in JOINTS])
+
+        q, tau, qd = joints(msg.position), joints(msg.effort), joints(msg.velocity)
+        if not np.isfinite([q, tau]).all():
             self.get_logger().warn("joint_states without joint1..7 positions and efforts", throttle_duration_sec=5.0)
             return
-        sel = [idx[j] for j in JOINTS]
-        q, tau = np.asarray(msg.position)[sel], np.asarray(msg.effort)[sel]
-        qd = np.asarray(msg.velocity)[sel] if len(msg.velocity) == len(msg.name) else None
-        w = self.model.wrench(q, tau, qd, self.damping)
+        w = self.model.wrench(q, tau, qd if np.isfinite(qd).all() else None, self.damping)
         out = WrenchStamped()
         out.header.stamp, out.header.frame_id = msg.header.stamp, self.frame_id
         out.wrench = Wrench(force=Vector3(x=w[0], y=w[1], z=w[2]), torque=Vector3(x=w[3], y=w[4], z=w[5]))

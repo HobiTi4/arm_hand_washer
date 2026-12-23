@@ -5,10 +5,13 @@
   ros__parameters:
     # --- motion
     press_depth: -0.05            # TCP depth behind the surface while wiping; negative = that far off it (dry run)
-    wipe_speed: 0.05              # TCP speed along the lanes [m/s]
-    transfer_speed_scale: 0.10    # share of the joint speed limits between lanes and to/from home
+    approach_dist: 0.02           # approach / retract distance off the surface; never closer than the lane itself
+    wipe_speed: 0.04              # TCP speed along the lanes [m/s]
+    transfer_speed: 0.04          # largest TCP speed between lanes, to view poses and home [m/s]
+    # start and end of every run, reference of the planner: off the surface, camera towards it, > 1.4 rad from the joint limits
+    home_q: [-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69]
     # --- limits: the run does not start, or stops, when one is exceeded
     max_press_depth: 0.006        # largest press_depth accepted
-    max_tcp_speed: 0.05           # [m/s]
+    max_tcp_speed: 0.05           # [m/s] in lanes and transfers alike: the limit of the first runs on the real arm
     max_contact_force: 35.0       # [N] on the estimated normal force
-    max_window_jump: 0.01         # /window moved by more than this during a run
+    max_window_jump: 0.01         # largest distance [m] a corner of /window may move during a run

@@ -13,9 +13,13 @@ class Window:
     """Glass of one window pane.
 
     position: centre of the glass surface [m], in `frame_id`.
-    rotation: 3x3, columns x along the width, y up along the height, z the glass normal towards the robot.
+    rotation: 3x3, columns x along the width (to the right seen from the robot), y up along the height, z the glass
+        normal towards the robot.
     width, height: visible glass [m] along x and y.
     kind: "window" (glass) or "board" (whiteboard; the "glass" is then the board's face).
+
+    Impossible data (NaN, a left-handed or scaled rotation, a size <= 0) raises ValueError: it would otherwise turn
+    into plausible-looking poses for a wrong plane.
     """
     position: np.ndarray
     rotation: np.ndarray
@@ -23,6 +27,15 @@ class Window:
     height: float
     frame_id: str = "link_base"
     kind: str = "window"
+
+    def __post_init__(self):
+        R = np.asarray(self.rotation, float)
+        if np.shape(self.position) != (3,) or not np.isfinite(self.position).all():
+            raise ValueError(f"window position must be 3 finite numbers, got {self.position}")
+        if R.shape != (3, 3) or not np.allclose(R.T @ R, np.eye(3), atol=1e-3) or np.linalg.det(R) < 0:   # NaN fails too
+            raise ValueError(f"window rotation must be a right-handed 3x3 rotation matrix, got {R.tolist()}")
+        if not (np.isfinite([self.width, self.height]).all() and self.width > 0 and self.height > 0):
+            raise ValueError(f"window size must be finite and > 0, got {self.width} x {self.height} m")
 
     @property
     def normal(self):
