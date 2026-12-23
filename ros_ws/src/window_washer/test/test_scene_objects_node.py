@@ -1,15 +1,16 @@
 """The scene_objects node without MoveIt: message helpers, scene_file parameter, which windows it accepts, what it sends
 (needs moveit_msgs: runs under colcon test)."""
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import rclpy
 from moveit_msgs.msg import AllowedCollisionEntry, AllowedCollisionMatrix, CollisionObject
-from moveit_msgs.srv import GetPlanningScene
+from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
 from rclpy.task import Future
 
-from window_washer.scene_objects import Box, stand_box
+from window_washer.scene_objects import Box, stand_box, window_boxes
 from window_washer.scene_objects_node import SceneObjects, allow_collision, collision_object
 from window_washer.window import Window
 from window_washer.window_msg import to_msg
@@ -44,14 +45,23 @@ WINDOW_PARAMS = dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_t
 
 @pytest.fixture
 def make_node():
-    """make_node(scene file or None) -> SceneObjects whose messages to move_group land in node.sent."""
+    """make_node(scene file or None) -> SceneObjects whose messages to move_group land in node.sent (lists of objects).
+    They are confirmed at once with success = node.answer; None = lost, no answer ever."""
     nodes = []
 
     def make(scene_file=None):
         rclpy.init(args=["--ros-args", "-p", f"scene_file:={scene_file}"] if scene_file else None)
         node = SceneObjects()
-        node.sent = []
-        node.apply = lambda scene, objects: node.sent.append(objects)
+        node.sent, node.answer = [], True
+
+        def call_async(request):
+            node.sent.append(request.scene.world.collision_objects)
+            future = Future()
+            if node.answer is not None:
+                future.set_result(ApplyPlanningScene.Response(success=node.answer))
+            return future
+
+        node.apply_scene = SimpleNamespace(call_async=call_async)
         nodes.append(node)
         return node
 
@@ -104,8 +114,8 @@ def planning_scene(*names, stand_size=None):
 def test_move_group_gets_everything_once_and_loses_the_leftovers(make_node):
     node = make_node()
     size = node.stand_size
-    node.on_scene(planning_scene("window_sill", stand_size=size))            # no window yet: keep what is there
-    assert node.sent == []
+    node.on_scene(planning_scene("window_sill", stand_size=size))            # no window yet: keep the one that is there
+    assert ids(node.sent[0]) == {"stand", "floor"} and not ids(node.sent.pop(), CollisionObject.REMOVE)
     node.on_window(to_msg(Window(np.array([0.75, 0.0, 0.4]), np.eye(3), 1.2, 0.9, kind="board")))
     board = ids(node.sent.pop())
     node.on_scene(planning_scene())                                          # a new move_group
@@ -116,7 +126,33 @@ def test_move_group_gets_everything_once_and_loses_the_leftovers(make_node):
     assert ids(node.sent.pop()) == board | {"stand", "floor"}
     # another scene_objects process had put a window there before this one started
     node.on_scene(planning_scene("floor", "somebody_elses", "window_sill", *board, stand_size=size))
-    assert ids(node.sent[0], CollisionObject.REMOVE) == {"window_sill"} and not ids(node.sent[0])
+    assert ids(node.sent[0], CollisionObject.REMOVE) == {"window_sill"} and ids(node.sent[0]) == board | {"stand", "floor"}
+
+
+@pytest.mark.parametrize("answer", [None, False])
+def test_window_is_sent_until_move_group_confirms_it(make_node, answer):
+    """A restarted scene_objects finds its own stand and an old window in move_group; the first message, sent before the
+    service is discovered, is lost (None) or refused (False)."""
+    node = make_node()
+    window = Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0)
+    scene = planning_scene("floor", *(b.id for b in node_objects(node, window)), stand_size=node.stand_size)
+    node.answer = answer
+    node.on_window(to_msg(window))
+    node.on_scene(scene)
+    node.answer = True
+    node.on_scene(scene)
+    assert len(node.sent) == 3 and all(node.window_objects == [o for o in s if o.id.startswith("window_")] for s in node.sent)
+    node.on_scene(scene)                                                     # confirmed: silence
+    assert len(node.sent) == 3
+    # an answer that belongs to an earlier window does not confirm the current one
+    node.answer = None
+    node.on_window(to_msg(replace(window, width=0.9)))
+    node.on_scene(scene)
+    assert len(node.sent) == 5
+
+
+def node_objects(node, window):
+    return [collision_object(b) for b in window_boxes(window, **node.params[window.kind])]
 
 
 def test_bad_windows_are_ignored(make_node):

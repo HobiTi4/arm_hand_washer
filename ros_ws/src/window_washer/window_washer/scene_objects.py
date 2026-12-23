@@ -46,8 +46,8 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
     window_glass_limit is the same box PRESS_LIMIT further back. Bars at +-u are named after the sign of u (window x),
     since left and right depend on the side one looks from.
     The wall reaches WALL_MARGIN past the frame: four boxes around a window, one box behind a board. Its face is `wall_lip`
-    in front of the glass plane. Not given: flush with the front of a window's frame (the real wall is unknown, and the arm
-    never has to go beside the frame), or touching the back of a board's frame.
+    in front of the glass plane. Not given: a window sits in a recess as deep as its sill (the real wall is unknown, and
+    this costs no lane), a board's frame touches the wall. The boxes around a window reach back to the back of the frame.
     """
     w, h, fw = window.width / 2, window.height / 2, frame_width
 
@@ -69,8 +69,9 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
         local.append(("window_wall", (0, 0, front - WALL_THICKNESS / 2),
                       (2 * (w + fw + WALL_MARGIN), 2 * (h + fw + WALL_MARGIN), WALL_THICKNESS)))
     else:
-        front = frame_lip if wall_lip is None else wall_lip
-        local += ring("window_wall", w + fw, h + fw, WALL_MARGIN, front, WALL_THICKNESS)
+        back = frame_lip - frame_depth
+        front = max(frame_lip, back + sill_depth) if wall_lip is None else wall_lip
+        local += ring("window_wall", w + fw, h + fw, WALL_MARGIN, front, max(WALL_THICKNESS, front - back))
     if glass_thickness > 0:
         for name, z in ("window_glass", 0.0), ("window_glass_limit", -PRESS_LIMIT):          # z of the front face
             local.append((name, (0, 0, z - glass_thickness / 2), (2 * w, 2 * h, glass_thickness)))

@@ -2,10 +2,10 @@
 objects in MoveIt's planning scene.
 
 The window objects are replaced on every valid /window message (in the base_link frame), and those that the new kind does
-not have are removed. Once a second the node checks that move_group still has the stand; if not (first start, move_group
-restarted, another scene_file), it sends everything again. The squeegee tool is allowed to touch the glass or the face
-of the board (the blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and link_base to sit on the
-stand.
+not have are removed. Once a second the node checks that move_group still has the stand and has confirmed the current
+window; if not (first start, a lost message, move_group restarted, another scene_file), it sends everything again. The
+squeegee tool is allowed to touch the glass or the face of the board (the blade presses a few mm into it) but not to go
+deeper than PRESS_LIMIT, and link_base to sit on the stand.
 The sizes come from window_washer_description/config/scene_sim.yaml for a window and board_scene.yaml for a board. The
 `scene_file` parameter replaces the file of its kind (a file with a `tray` is a board's) and gives the stand.
 """
@@ -72,6 +72,7 @@ class SceneObjects(Node):
         self.get_scene = self.create_client(GetPlanningScene, "/get_planning_scene")
         self.apply_scene = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
         self.window_objects = []                    # of the last valid /window message
+        self.confirmed = None                       # the window_objects that move_group confirmed last
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS)
         self.create_timer(CHECK_PERIOD, self.check_scene)
 
@@ -86,16 +87,16 @@ class SceneObjects(Node):
         self.get_scene.call_async(req).add_done_callback(self.on_scene)
 
     def on_scene(self, future):
-        """No stand of our size in the scene: add it, the floor, the allowed collisions (the ACM is sent whole, so it was
-        read first) and the last window. Also remove what a previous scene_objects process left of another kind of window."""
+        """Send the stand, the floor, the allowed collisions (the ACM is sent whole, so it was read first) and the last
+        window, unless move_group has all of it: a stand of our size, a confirmed window (a message sent before the service
+        was discovered is lost without an error) and nothing that another process left of another kind of window."""
         scene = future.result().scene
         present = {o.id: o for o in scene.world.collision_objects}
         wanted = {o.id for o in self.window_objects}
         old = [removal(i) for i in sorted(present) if i.startswith("window_") and i not in wanted] if wanted else []
         stand = present.get("stand")
-        if stand and stand.primitives and np.array_equal(stand.primitives[0].dimensions, self.stand_size):
-            if old:
-                self.apply(PlanningScene(), old)
+        same_stand = stand and stand.primitives and np.array_equal(stand.primitives[0].dimensions, self.stand_size)
+        if same_stand and self.confirmed is self.window_objects and not old:
             return
         acm = scene.allowed_collision_matrix
         allow_collision(acm, self.base_link, "stand")
@@ -123,14 +124,19 @@ class SceneObjects(Node):
         self.apply(PlanningScene(), self.window_objects + [removal(i) for i in previous if i not in ids])
 
     def apply(self, scene, objects):
-        """Send `scene` with `objects` to move_group as a diff."""
+        """Send `scene` with `objects`, the current window among them, to move_group as a diff."""
         scene.is_diff = scene.robot_state.is_diff = True
         scene.world.collision_objects = objects
-        future = self.apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
+        window_objects = self.window_objects
         added, removed = ([o.id for o in objects if o.operation == op] for op in (CollisionObject.ADD, CollisionObject.REMOVE))
-        future.add_done_callback(lambda f: self.get_logger().info(
-            f"objects {added}{f', removed {removed}' if removed else ''}: "
-            f"{'ok' if f.result() and f.result().success else 'FAILED'}"))
+
+        def on_answer(future):
+            ok = bool(future.result() and future.result().success)
+            if ok:
+                self.confirmed = window_objects
+            self.get_logger().info(f"objects {added}{f', removed {removed}' if removed else ''}: {'ok' if ok else 'FAILED'}")
+
+        self.apply_scene.call_async(ApplyPlanningScene.Request(scene=scene)).add_done_callback(on_answer)
 
 
 def main():

@@ -16,7 +16,7 @@ from helpers import start, stop
 from make_scene import ScenePaths, make_scene
 from window_washer.contact_force import JOINTS
 from window_washer.scene_objects import floor_box, load_params, stand_box, window_boxes
-from window_washer.strokes import DRAG_DEG, tcp_rotation, wipe_strokes
+from window_washer.strokes import BLADE_LENGTH, DRAG_DEG, tcp_rotation, wipe_strokes
 from window_washer.window import Window, matrix_from_quat_xyzw
 
 SCENE = {kind: ScenePaths(simlib.SIM / "mjcf" / f"scene_{kind}.xml", simlib.CONFIG / f"{kind}_sim.yaml",
@@ -43,7 +43,7 @@ def arm_states():
         "blade_20mm_into_glass": ((gx + 0.020, 0.0, 1.30), R_VERTICAL, SEED_GLASS, ("window_glass_limit",)),
         "tool_150mm_into_glass": ((gx + 0.150, 0.0, 1.30), R_VERTICAL, SEED_GLASS, ("window_glass_limit",)),
         "blade_on_side_bar": ((gx, -0.425, 1.30), R_VERTICAL, SEED_GLASS, ("window_frame_pos_x",)),
-        "blade_into_sill": ((gx - 0.10, 0.0, 0.89), R_DOWN, SEED_SILL, ("window_sill",)),
+        "blade_into_sill": ((gx - 0.10, 0.0, 0.89), R_DOWN, SEED_SILL, ("window_sill", "window_wall_bottom")),
         # no "arm link through the glass" case: at glass_x 0.75 m the links cannot reach the glass plane
         "tool_into_stand": ((0.0, -0.13, 0.85), R_SIDE, SEED_STAND, ("stand",)),
     }
@@ -80,14 +80,18 @@ def surface_states(paths):
     top = win.height / 2 + p["frame_width"]
     press = tcp_rotation(win, DRAG_DEG)
     down = win.rotation @ np.column_stack([[-1.0, 0, 0], [0, 0, -1], [0, -1, 0]])     # blade along the width, TCP z down
-    wall = {"wall"} if board else set()                                               # a window's wall is only in MoveIt
+    wall = {"wall"} if board else set()             # the wall around a window (a recess up to the front of the sill) is only in MoveIt
     targets = {  # TCP in window axes (u, v, normal), orientation, MuJoCo geoms hit, MoveIt objects hit
         "blade_3mm_deep": ((0, 0, -0.003), press, {"glass"}, None),
         "blade_20mm_deep": ((0, 0, -0.020), press, {"glass", *wall}, ("window_glass_limit", "window_wall")),
-        "blade_on_shelf": ((0, -top - 0.01, 0.04), down, {"board_frame_tray" if board else "sill"}, ("window_tray" if board else "window_sill",)),
+        "blade_on_shelf": ((0, -top - 0.01, 0.04), down, {"board_frame_tray" if board else "sill"},
+                           ("window_tray",) if board else ("window_sill", "window_wall_bottom")),
         "blade_above_frame": ((0.1, top + 0.02, -0.03), press, wall, ("window_wall" if board else "window_wall_top",)),
     }
     targets = {name: (base + win.to_frame(u, v) + z * win.normal, *rest) for name, ((u, v, z), *rest) in targets.items()}
+    if not board:           # 5 cm off the glass, one end of the blade 2 cm inside the side wall of the recess
+        targets["blade_in_side_wall"] = (base + win.to_frame(win.width / 2 + p["frame_width"] + 0.02 - BLADE_LENGTH / 2, 0)
+                                         + 0.05 * win.normal, press, set(), ("window_wall_pos_x",))
     if base[2] < 0.8:
         targets["blade_on_floor"] = (np.array([0.45, -0.3, -0.01]), R_DOWN, {"floor"}, ("floor",))
     rng, states = np.random.default_rng(0), {"home": (np.array(HOME_Q), None)}

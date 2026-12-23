@@ -112,7 +112,8 @@ def test_frame_lip_sticks_out_towards_the_robot_and_glass_is_behind():
 
 
 def test_wall_leaves_the_opening_of_the_window_free_and_covers_the_rest():
-    """Nothing may pass beside the frame, however far the arm reaches; in front of the glass the wall takes no room."""
+    """Nothing may pass beside the frame, however far the arm reaches: from the back of the frame to the face of the wall,
+    which is at the front of the sill by default. Inside the recess the wall takes no room."""
     win = Window(np.zeros(3), np.eye(3), 0.8, 1.0)
     params = load_params(CONFIG / "scene_sim.yaml")
     params.pop("stand_size")
@@ -124,9 +125,11 @@ def test_wall_leaves_the_opening_of_the_window_free_and_covers_the_rest():
     u, v = np.random.default_rng(0).uniform([-2.4, -2.5], [2.4, 2.5], (5000, 2)).T
     beside = (np.abs(u) > 0.45) | (np.abs(v) > 0.55)
     at = lambda z: np.column_stack([u, v, np.full(u.shape, z)])
-    assert np.array_equal(inside_wall(at(0.0)), beside)
-    assert not inside_wall(at(params["frame_lip"] + 1e-6)).any()
-    assert np.array_equal(inside_wall(at(0.12), wall_lip=0.15), beside)          # a window in a 15 cm deep recess
+    frame_back = params["frame_lip"] - params["frame_depth"]
+    for lip, front in (None, frame_back + params["sill_depth"]), (0.0, 0.0), (0.015, 0.015), (0.15, 0.15), (0.25, 0.25), (20, 20):
+        for z in np.linspace(frame_back + 1e-6, front - 1e-6, 12):
+            assert np.array_equal(inside_wall(at(z), wall_lip=lip), beside), (lip, z)
+        assert not inside_wall(at(front + 1e-6), wall_lip=lip).any()
     # a board: solid wall behind all of it, further back than the blade may press
     params = load_params(CONFIG / "board_scene.yaml")
     params.pop("stand_size")
