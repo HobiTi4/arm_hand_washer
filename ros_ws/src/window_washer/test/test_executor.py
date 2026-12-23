@@ -1,0 +1,167 @@
+"""ArmExecutor.run_lane against a controller that misbehaves: every failure must end the lane, cancel the goal and block
+further motion. The real controller and MoveIt are in tests/system/test_executor.py."""
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import rclpy
+from control_msgs.action import FollowJointTrajectory
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from sensor_msgs.msg import JointState
+
+from window_washer.contact_force import JOINTS
+from window_washer.executor import ArmError, ArmExecutor
+from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
+
+LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
+
+
+class FakeController:
+    """Trajectory action + joint states of an arm that stands at 0. `ends`: the goal's final state, None = never ends."""
+    accepts, accept_delay, accepts_cancel, publishes, ends, closing = True, 0.0, True, True, "succeed", False
+
+    def __init__(self, node):
+        self.goals, self.cancelled = 0, 0
+        group = ReentrantCallbackGroup()
+        self.pub = node.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
+        node.create_timer(0.01, self.publish, callback_group=group)
+        ActionServer(node, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, callback_group=group,
+                     goal_callback=self.on_goal, cancel_callback=self.on_cancel)
+
+    def publish(self):
+        if self.publishes:
+            self.pub.publish(JointState(name=JOINTS, position=[0.0] * 7))
+
+    def on_goal(self, _):
+        time.sleep(self.accept_delay)
+        self.goals += 1
+        return GoalResponse.ACCEPT if self.accepts else GoalResponse.REJECT
+
+    def on_cancel(self, _):
+        return CancelResponse.ACCEPT if self.accepts_cancel else CancelResponse.REJECT
+
+    def execute(self, goal):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 0.4 or not (self.ends or self.closing):
+            if goal.is_cancel_requested:
+                self.cancelled += 1
+                goal.canceled()
+                return FollowJointTrajectory.Result()
+            time.sleep(0.01)
+        getattr(goal, self.ends or "abort")()
+        return FollowJointTrajectory.Result(error_code=0 if self.ends == "succeed" else -4, error_string="path tolerance")
+
+
+@pytest.fixture
+def rig():
+    rclpy.init()
+    node = rclpy.create_node("test_executor")
+    controller, arm = FakeController(node), ArmExecutor(node)
+    executor = MultiThreadedExecutor(8)
+    executor.add_node(node)
+    thread = threading.Thread(target=executor.spin, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not (arm._action.server_is_ready() and arm._cancel.service_is_ready() and arm._joints[1] is not None):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    yield controller, arm
+    controller.closing = True
+    executor.shutdown()
+    rclpy.shutdown()
+    thread.join()
+
+
+def fails(arm, reason, lane=LANE):
+    """run_lane raises ArmError with `reason`, and the next motion is refused because of it. Returns the duration."""
+    t0 = time.monotonic()
+    with pytest.raises(ArmError, match=reason):
+        arm.run_lane(lane)
+    took = time.monotonic() - t0
+    with pytest.raises(ArmError, match=f"refused: stopped .*{reason}"):
+        arm.run_lane(lane)
+    return took
+
+
+def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
+    controller, arm = rig
+    arm.run_lane(LANE)
+    arm.run_lane(LANE)
+    assert (controller.goals, controller.cancelled) == (2, 0)
+
+
+def test_rejected_goal(rig):
+    controller, arm = rig
+    controller.accepts = False
+    fails(arm, "rejected by the controller")
+    controller.accepts = True
+    arm.reset()                                            # the operator's decision: motions are allowed again
+    arm.run_lane(LANE)
+
+
+def test_goal_aborted_by_the_controller(rig):
+    controller, arm = rig
+    controller.ends = "abort"
+    fails(arm, "ended by the controller .*path tolerance")
+
+
+def test_goal_that_never_ends(rig):
+    controller, arm = rig
+    controller.ends = None
+    assert 3.0 < fails(arm, "not finished") < 4.5
+    assert controller.cancelled == 1
+
+
+def test_joint_states_stop_during_a_lane(rig):
+    controller, arm = rig
+    controller.ends = None
+    threading.Timer(0.3, setattr, (controller, "publishes", False)).start()
+    assert fails(arm, "no joint states") < 1.0
+    assert controller.cancelled == 1
+
+
+def test_stop_that_overtakes_the_goal(rig):
+    controller, arm = rig
+    controller.ends, controller.accept_delay = None, 0.5
+    threading.Timer(0.2, arm.stop, ("operator",)).start()  # the controller has not accepted the goal yet
+    assert fails(arm, "operator") < 1.5
+    assert controller.cancelled == 1
+
+
+def test_controller_that_ignores_the_stop(rig):
+    controller, arm = rig
+    controller.ends, controller.accepts_cancel = None, False
+    threading.Timer(0.2, arm.stop, ("operator",)).start()
+    with pytest.raises(ArmError, match="emergency stop"):
+        arm.run_lane(LANE)
+
+
+def test_arm_not_at_the_start_of_the_lane(rig):
+    controller, arm = rig
+    fails(arm, "0.050 rad away", SimpleNamespace(u=0.0, t=LANE.t, q=LANE.q + 0.05))
+    assert controller.goals == 0
+
+
+def test_a_second_motion_is_refused_and_does_not_disturb_the_first(rig):
+    controller, arm = rig
+    errors = []
+
+    def second():
+        try:
+            arm.run_lane(LANE)
+        except ArmError as e:
+            errors.append(str(e))
+    threading.Timer(0.2, second).start()
+    arm.run_lane(LANE)
+    assert errors == ["refused: another motion is running"] and controller.cancelled == 0
+
+
+def test_no_transfer_without_a_window(rig):
+    controller, arm = rig
+    with pytest.raises(ArmError, match="no window"):
+        arm.move_to(np.zeros(7))
+    assert controller.goals == 0
