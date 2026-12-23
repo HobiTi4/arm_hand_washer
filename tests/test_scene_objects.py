@@ -54,9 +54,10 @@ def test_rotated_window_moves_the_boxes_rigidly():
     K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
     Q = np.eye(3) + np.sin(0.6) * K + (1 - np.cos(0.6)) * K @ K   # rotation about the link_base origin
     t = np.array([0.1, -0.2, 0.05])
-    moved = Window(Q @ win.position + t, Q @ win.rotation, win.width, win.height, win.frame_id)
+    moved = Window(Q @ win.position + t, Q @ win.rotation, win.width, win.height, "camera_link")   # not the default frame_id
     for b0, b1 in zip(window_boxes(win, **p), window_boxes(moved, **p), strict=True):
         assert b0.name == b1.name and np.allclose(b0.size, b1.size)
+        assert b1.frame_id == "camera_link"
         assert np.allclose(b1.position, Q @ b0.position + t) and np.allclose(b1.rotation, Q @ b0.rotation)
         assert np.allclose(b1.corners(), b0.corners() @ Q.T + t)
 
