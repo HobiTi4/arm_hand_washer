@@ -25,3 +25,23 @@ export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=1        # рендер на CPU: 
 Що до якого класу належить: ручка, імпости й шпроси — рама вікна; лоток і кутики — рамка дошки; магніти, папірці й написи на дошці — поверхня дошки; підвіконня, штори, маркери та інструмент — фон.
 
 `render_rgbd(model, data, camera, width, height)` — імітація D435i для будь-якої сцени MuJoCo: RGB, глибина в метрах (0 — немає даних) і маска. Скла глибина не бачить: там відстань до того, що за склом, або 0. Клас визначається за початком назви geom: `glass`, `frame_`, `board_frame`, `board_surface`; у сцені, де є `board_frame*` і немає `frame_*`, `glass` — це поверхня дошки. `colour_intrinsics(width, height)` повертає fx, fy, cx, cy як у ROS CameraInfo: центр першого пікселя — (0, 0). Один процес може рендерити лише одну модель одного розміру (обмеження MuJoCo).
+
+## Навчання і перевірка (`train.py`, `evaluate.py`)
+
+Модель — LR-ASPP MobileNetV3-Large з torchvision; готовий файл, метрики й слабкі місця описані в `ros_ws/src/window_washer/models/README.md`. Навчання йде в контейнері на відеокарті (~3,5 ГБ її пам'яті, ~2,5 ГБ звичайної, ~5 хв на 1000 кроків):
+
+```bash
+IMG=pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime
+RUN="docker run --rm --gpus all --memory 3500m --shm-size 1g -u $(id -u):$(id -g) -e HOME=/tmp -e TORCH_HOME=/work/data/cv/models/torch -e PYTHONPATH=/work/data/cv/pip -v $PWD:/work -w /work $IMG"
+
+$RUN python -u cv/train.py train --out data/cv/models/run1 --steps 11000    # після зупинки продовжує з last.pt
+$RUN pip install --only-binary :all: --target data/cv/pip onnx==1.24.0 onnxruntime==1.32.0 onnxscript==0.7.2 pytest     # один раз
+$RUN python cv/train.py export --out data/cv/models/run1                    # best.pt -> models/surface_seg.onnx, звіряє з torch
+$RUN python cv/evaluate.py --sheet data/cv/models/run1/sheets               # таблиці для test і картинки, найгірші спершу
+$RUN python -m pytest -q -p no:cacheprovider tests/test_cv_train.py         # тести навчання: torch є лише тут
+```
+
+- У кожному пакеті половина синтетики, половина реальних фото; вікна, дошки й «ні того, ні іншого» беруться з однаковою увагою, хоч дощок менше.
+- Кожну картинку повертаємо на довільний кут (камера крутиться разом із фланцем), змінюємо світло, розмиваємо, додаємо шум. Половину кадрів беремо зблизька, на вікно чи дошку: з робочої відстані поверхня займає майже весь кадр, а в наборах даних таких картинок мало, і без цього модель називала середину порожньої дошки фоном.
+- Реальні мітки 10 і 11 не кажуть, де рама: там рахується сума ймовірностей рами й поверхні. На реальних фото вікон у фоні часто є ще одне, не позначене вікно, тому там модель менше карається за «зайве» вікно; фон на фото дощок означає лише «не дошка».
+- Найкраща модель вибирається на `val`. Частина `test` — лише для фінальних чисел.
