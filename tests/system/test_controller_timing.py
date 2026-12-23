@@ -1,7 +1,7 @@
 """The arm must not jump along its trajectory when time misbehaves: the real joint_trajectory_controller on fake hardware.
 
-- The wall clock is stepped (WSL does that every 30 s, by -0.5 and +3.2 s). The controller goes by the steady clock. Versions
-  before 4.17 went by the time of day, and the apt version in the image is not pinned.
+- The wall clock is stepped (WSL does that every 30 s, by -0.5 and +3.2 s). The controller goes by the steady clock. It did
+  not before joint_trajectory_controller 4.17 and controller_manager 4.28, and the apt versions in the image are not pinned.
 - The controller's process freezes: stall_guard's path tolerance has to stop the arm.
 """
 import os
