@@ -258,6 +258,7 @@ def test_no_force_data_stops_a_lane_with_contact_only():
         return run.alarm
 
     contact, dry = "WAIT_CONFIRM: press_depth=0.0050 coverage=0.950 notes=", "WAIT_CONFIRM: press_depth=-0.0500 coverage=0.873 notes="
+    assert not Watchdog(LIMITS, KIN).has_force                               # nothing came yet
     assert alarm(contact, "LANE: 0", 3) is None
     for seconds, bad in ((0, None), (1, None), (1, float("nan"))):           # never came, stops, turns into NaN
         assert "no force data" in alarm(contact, "LANE: 0", seconds, bad)
