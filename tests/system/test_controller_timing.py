@@ -1,0 +1,118 @@
+"""The arm must not jump along its trajectory when time misbehaves: the real joint_trajectory_controller on fake hardware.
+
+- The wall clock is stepped (WSL does that every 30 s, by -0.5 and +3.2 s). The controller goes by the steady clock. Versions
+  before 4.17 went by the time of day, and the apt version in the image is not pinned.
+- The controller's process freezes: stall_guard's path tolerance has to stop the arm.
+"""
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import time
+
+import numpy as np
+import pytest
+from helpers import start, stop
+from window_washer.contact_force import JOINTS
+from window_washer.stall_guard import path_tolerance
+from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
+
+SPEED = 0.05                                    # [rad/s] of joint 7
+STEPS = {2.0: 3.2, 4.0: 2.7, 6.0: -3.0}         # time in the motion [s]: wall clock ahead of the true one by [s]
+STALL = 2.0                                     # [s]
+
+
+@pytest.fixture
+def arm(ros, out_dir, tmp_path):
+    """Fake hardware whose processes see a shifted wall clock. Yields the launch process and the function that sets the shift [s]."""
+    library, shift = tmp_path / "clock_shift.so", tmp_path / "shift"
+    subprocess.run(["gcc", "-shared", "-fPIC", "-o", library, Path(__file__).with_name("clock_shift.c"), "-ldl"], check=True)
+    shift.write_bytes(struct.pack("d", 0.0))
+
+    def set_shift(seconds):
+        with open(shift, "r+b") as f:           # in place: the processes have mapped this file
+            f.write(struct.pack("d", seconds))
+
+    with open(out_dir / "controller_timing.log", "w") as log:
+        proc = start(["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"], stdout=log,
+                     stderr=subprocess.STDOUT, env={**os.environ, "LD_PRELOAD": str(library), "CLOCK_SHIFT_FILE": str(shift)})
+        try:
+            yield proc, set_shift
+        finally:
+            stop(proc)
+
+
+def test_no_jump_along_the_trajectory(ros, arm):
+    from builtin_interfaces.msg import Duration
+    from control_msgs.action import FollowJointTrajectory
+    from control_msgs.msg import JointTolerance
+    from rclpy.action import ActionClient
+    from sensor_msgs.msg import JointState
+    from trajectory_msgs.msg import JointTrajectoryPoint
+
+    Result = FollowJointTrajectory.Result
+    launch, set_shift = arm
+    node, track = ros.create_node("controller_timing_test"), []    # (steady time, shift the arm's processes see, joint 7)
+
+    def on_joints(msg):
+        if set(JOINTS) <= set(msg.name):
+            stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
+            track.append((time.monotonic(), stamp - time.time(), msg.position[msg.name.index(JOINTS[6])]))
+
+    node.create_subscription(JointState, JOINT_STATES_TOPIC, on_joints, 100)
+    client = ActionClient(node, FollowJointTrajectory, TRAJECTORY_ACTION)
+
+    def turn(seconds, events, guarded=False):
+        """Turns joint 7 at SPEED for `seconds`; events: time in the motion -> function. Returns (error code of the result,
+        duration, and the rows of `track`)."""
+        q0 = track[-1][2]
+        path = np.zeros((2, 7))
+        path[:, 6] = q0, q0 + SPEED * seconds
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = JOINTS
+        goal.trajectory.points = [JointTrajectoryPoint(positions=path[1].tolist(), time_from_start=Duration(sec=seconds))]
+        if guarded:
+            goal.path_tolerance = [JointTolerance(name=j, position=x) for j, x in zip(JOINTS, path_tolerance([0, seconds], path), strict=True)]
+        for _ in range(20):                                 # refused until the controller is active
+            sent = client.send_goal_async(goal)
+            ros.spin_until_future_complete(node, sent, timeout_sec=5.0)
+            if sent.result().accepted:
+                break
+            time.sleep(0.5)
+        result, t0, events = sent.result().get_result_async(), time.monotonic(), dict(events)
+        while not result.done() and time.monotonic() - t0 < seconds + 10:
+            if events and time.monotonic() - t0 > min(events):
+                events.pop(min(events))()
+            ros.spin_once(node, timeout_sec=0.02)
+        assert result.done() and not events
+        return result.result().result.error_code, time.monotonic() - t0, np.array([row for row in track if row[0] >= t0]).T
+
+    def freeze():
+        pid = int(subprocess.check_output(["pgrep", "-g", str(launch.pid), "-f", "lib/controller_manager/ros2_control_node"]))
+        os.kill(pid, signal.SIGSTOP)
+        time.sleep(STALL)
+        os.kill(pid, signal.SIGCONT)
+
+    try:
+        end = time.monotonic() + 60.0
+        while not (track and client.server_is_ready()):
+            assert time.monotonic() < end, "fake hardware did not start"
+            ros.spin_once(node, timeout_sec=0.1)
+
+        code, took, (t, seen, q) = turn(10, {at: lambda s=s: set_shift(s) for at, s in STEPS.items()})
+        assert seen.max() > 3.0 and seen.min() < -2.8, "the arm's processes did not see the steps: this shows nothing"
+        ahead = (q - q[0]) / SPEED - (t - t[0])             # a message that comes late only makes this smaller
+        print(f"wall clock {seen.min():+.2f}..{seen.max():+.2f} s: {took:.2f} s for 10 s, at most {ahead.max():.3f} s ahead")
+        assert code == Result.SUCCESSFUL and ahead.max() < 0.3 and 9.7 < took < 12.0
+
+        jumps = {}
+        for guarded in (False, True):
+            code, took, (_, _, q) = turn(6, {2.0: freeze}, guarded)
+            jumps[guarded] = np.abs(np.diff(q)).max()
+            print(f"frozen for {STALL} s, guarded {guarded}: jump of {jumps[guarded]:.4f} rad, error code {code} after {took:.2f} s")
+            assert code == (Result.PATH_TOLERANCE_VIOLATED if guarded else Result.SUCCESSFUL)
+        assert jumps[False] > 0.8 * SPEED * STALL, "the controller no longer jumps by itself: stall_guard is not needed any more"
+        assert jumps[True] < 0.03
+    finally:
+        node.destroy_node()
