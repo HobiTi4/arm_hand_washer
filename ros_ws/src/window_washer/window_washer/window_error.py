@@ -1,7 +1,7 @@
 """A deterministic error applied to a Window, to test how precise perception must be. Pure numpy, no ROS."""
-import numpy as np
+from dataclasses import replace
 
-from window_washer.window import Window
+import numpy as np
 
 
 def axis_angle_matrix(axis, angle):
@@ -25,4 +25,4 @@ def apply_error(window, normal_offset=0.0, offset_x=0.0, offset_y=0.0, tilt_deg=
     phi = np.radians(tilt_axis_deg)
     axis = np.cos(phi) * R[:, 0] + np.sin(phi) * R[:, 1]
     rotation = axis_angle_matrix(axis, np.radians(tilt_deg)) @ R
-    return Window(position, rotation, window.width, window.height, window.frame_id)
+    return replace(window, position=position, rotation=rotation)

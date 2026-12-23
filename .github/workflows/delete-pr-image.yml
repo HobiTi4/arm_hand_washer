@@ -6,6 +6,10 @@ on:
   pull_request:
     types: [closed]
 
+# One at a time: two runs would read tags the other one is just deleting.
+concurrency:
+  group: delete-pr-image
+
 permissions:
   contents: read
 

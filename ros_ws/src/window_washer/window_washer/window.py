@@ -15,12 +15,14 @@ class Window:
     position: centre of the glass surface [m], in `frame_id`.
     rotation: 3x3, columns x along the width, y up along the height, z the glass normal towards the robot.
     width, height: visible glass [m] along x and y.
+    kind: "window" (glass) or "board" (whiteboard; the "glass" is then the board's face).
     """
     position: np.ndarray
     rotation: np.ndarray
     width: float
     height: float
     frame_id: str = "link_base"
+    kind: str = "window"
 
     @property
     def normal(self):
@@ -45,7 +47,8 @@ class Window:
         with open(path) as f:
             d = yaml.safe_load(f)
         return cls(np.array(d["position"], float), matrix_from_quat_xyzw(d["quat_xyzw"]),
-                   float(d["width"]), float(d["height"]), d.get("frame_id", "link_base"))
+                   float(d["width"]), float(d["height"]), d.get("frame_id", "link_base"),
+                   d.get("kind", "window"))
 
 
 def matrix_from_quat_xyzw(q):

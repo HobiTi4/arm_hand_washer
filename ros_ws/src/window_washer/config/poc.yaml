@@ -1,0 +1,14 @@
+# All parameters of a wiping run in one file, loaded by every node (ros2 parameter file). Units: m, rad, s, N, kg.
+# The defaults are safe: the arm follows the lanes 5 cm OFF the surface. Contact only happens if the operator sets
+# press_depth >= 0.
+/**:
+  ros__parameters:
+    # --- motion
+    press_depth: -0.05            # TCP depth behind the surface while wiping; negative = that far off it (dry run)
+    wipe_speed: 0.05              # TCP speed along the lanes [m/s]
+    transfer_speed_scale: 0.10    # share of the joint speed limits between lanes and to/from home
+    # --- limits: the run does not start, or stops, when one is exceeded
+    max_press_depth: 0.006        # largest press_depth accepted
+    max_tcp_speed: 0.05           # [m/s]
+    max_contact_force: 35.0       # [N] on the estimated normal force
+    max_window_jump: 0.01         # /window moved by more than this during a run
