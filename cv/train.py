@@ -4,7 +4,7 @@
     python cv/train.py train  --out data/cv/models/run1 --steps 20000     # continues from <out>/last.pt after a stop
     python cv/train.py export --out data/cv/models/run1 --onnx surface_seg.onnx
 
-LR-ASPP on MobileNetV3-Large from torchvision (BSD), starting from its COCO weights. Every batch is half synthetic, half real.
+LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch is half synthetic, half real.
 Two workers only decode the files, the GPU does the augmentation. <out>/best.pt is the best checkpoint on the val pictures; the
 test pictures are never touched here.
 """
@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from classes import BOARD, HEIGHT, IGNORE, MEAN, NAMES, STD, WIDTH, WINDOW, preprocess
 from torchvision.io import ImageReadMode, decode_jpeg, decode_png, read_file
 from torchvision.models.segmentation import LRASPP_MobileNet_V3_Large_Weights, lraspp_mobilenet_v3_large
+from torchvision.models.segmentation.lraspp import LRASPPHead
 
 ROOT = Path(__file__).resolve().parents[1]
 # How often a picture of each kind is drawn within its half of the batch
@@ -135,15 +136,51 @@ def photometric(x, rng):
     return x.clamp(0, 1)
 
 
-# ---- training
+# ---- model
+
+def convolution(channels, out, size=3, dilation=1, groups=1):
+    return [torch.nn.Conv2d(channels, out, size, padding=dilation * (size // 2), dilation=dilation, groups=groups, bias=False),
+            torch.nn.BatchNorm2d(out), torch.nn.ReLU()]
+
+
+class Head(LRASPPHead):
+    """The LR-ASPP head with two additions, both corrections that start at zero:
+
+    - context: dilated convolutions, +-450 px. Close up a blank board or window fills the view and only its far edges tell what
+      it is; the original head sees little more than the surroundings of a pixel and the mean of the whole picture.
+    - refine: the classes once more at 1/4 of the resolution (instead of 1/8) with the early features, for thin frames and exact edges.
+    """
+    def __init__(self, low, high, early, classes, channels=128):
+        super().__init__(low, high, classes, channels)
+        self.context = torch.nn.Sequential(*(layer for d in (3, 7, 18) for layer in (
+            *convolution(channels, channels, dilation=d, groups=channels), *convolution(channels, channels, 1))),
+            torch.nn.Conv2d(channels, channels, 1))
+        self.refine = torch.nn.Sequential(*convolution(early + classes, 32), torch.nn.Conv2d(32, classes, 1))
+        for last in (self.context[-1], self.refine[-1]):
+            torch.nn.init.zeros_(last.weight)
+            torch.nn.init.zeros_(last.bias)
+
+    def forward(self, features):
+        def enlarge(x, like):
+            return F.interpolate(x, size=features[like].shape[-2:], mode="bilinear", align_corners=False)
+
+        x = self.cbr(features["high"]) * self.scale(features["high"])
+        x = self.low_classifier(features["low"]) + self.high_classifier(enlarge(x + self.context(x), "low"))
+        x = enlarge(x, "early")
+        return x + self.refine(torch.cat((features["early"], x), 1))
+
 
 def build():
+    """The model with torchvision's weights; only the layers that depend on our classes and the additions of Head are new."""
     model = lraspp_mobilenet_v3_large(weights=LRASPP_MobileNet_V3_Large_Weights.DEFAULT)
-    for name in ("low_classifier", "high_classifier"):          # the last layers: 21 VOC classes -> ours
-        old = getattr(model.classifier, name)
-        setattr(model.classifier, name, torch.nn.Conv2d(old.in_channels, len(NAMES), 1))
+    model.backbone.return_layers["3"] = "early"         # 1/4 of the resolution, next to 4 = "low" (1/8) and 16 = "high" (1/16)
+    old, channels = model.classifier, [model.backbone[k].out_channels for k in ("4", "16", "3")]
+    model.classifier = Head(*channels, len(NAMES))
+    model.classifier.cbr, model.classifier.scale = old.cbr, old.scale
     return model
 
+
+# ---- training
 
 def torch_predictor(model):
     @torch.inference_mode()
@@ -167,9 +204,11 @@ def validate(model, data):
     return {"score": np.mean([evaluate.iou(c).mean(), s["window IoU"], s["board IoU"]])} | out
 
 
-def train(out, data, steps, batch, lr, val_every):
+def train(out, data, steps, batch, lr, val_every, start):
     out.mkdir(parents=True, exist_ok=True)
     model = build().cuda().to(memory_format=torch.channels_last)
+    if start:
+        model.load_state_dict(torch.load(start, weights_only=True)["model"])
     ema = torch.optim.swa_utils.AveragedModel(model, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(0.999), use_buffers=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.05)
@@ -253,12 +292,13 @@ if __name__ == "__main__":
     ap.add_argument("--out", type=Path, required=True, help="folder of the checkpoints")
     ap.add_argument("--data", type=Path, default=ROOT / "data/cv")
     ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--start", type=Path, help="checkpoint (best.pt) to start from, e.g. to go on with new photos")
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--val-every", type=int, default=2000)
     ap.add_argument("--onnx", type=Path, default=ROOT / "ros_ws/src/window_washer/models/surface_seg.onnx")
     a = ap.parse_args()
     if a.what == "train":
-        train(a.out, a.data, a.steps, a.batch, a.lr, a.val_every)
+        train(a.out, a.data, a.steps, a.batch, a.lr, a.val_every, a.start)
     else:
         export(a.out, a.onnx)

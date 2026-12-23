@@ -47,3 +47,18 @@ def test_warp_moves_picture_and_label_together():
     assert seen > 15
     y = train.photometric(x[None].repeat(4, 1, 1, 1), rng)
     assert y.shape == (4, *x.shape) and 0 <= y.min() and y.max() <= 1
+
+
+def test_head_sees_the_far_edges_of_a_blank_surface():
+    head = train.Head(8, 16, 4, len(classes.NAMES)).eval()
+    features = {"early": torch.zeros(1, 4, 90, 160), "low": torch.zeros(1, 8, 45, 80), "high": torch.randn(1, 16, 23, 40)}
+    old = train.LRASPPHead.forward(head, features)
+    with torch.no_grad():
+        assert torch.allclose(head(features), torch.nn.functional.interpolate(old, size=(90, 160), mode="bilinear"), atol=1e-6)
+
+        torch.nn.init.ones_(head.context[-1].weight)
+        torch.nn.init.zeros_(head.scale[1].weight)      # without the mean over the whole picture
+        before = head(features)
+        features["high"][0, :, 11, 2] += 5              # something at the left border, 1/16 of the resolution
+        changed = (head(features) - before).abs().amax(1)[0]
+    assert (changed[:, 110:] > 0).any() and not (changed[:, 135:] > 0).any()        # felt 28 cells = 450 px away, no further
