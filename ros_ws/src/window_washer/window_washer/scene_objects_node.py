@@ -1,11 +1,12 @@
-"""scene_objects: the window's frame, sill and glass and the arm's stand as collision objects in MoveIt's planning scene.
+"""scene_objects: the window's or board's frame, sill or tray, wall and glass, the arm's stand and the floor as collision
+objects in MoveIt's planning scene.
 
-The window objects are replaced on every valid /window message (in the base_link frame). Once a second the node checks
-that move_group still has the stand; if not (first start, move_group restarted), it sends everything again. The squeegee
-tool is allowed to touch the glass (the blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and
-link_base to sit on the stand.
-The sizes of the frame, sill, glass and stand come from the `scene_file` parameter (default:
-window_washer_description/config/scene_sim.yaml).
+The window objects are replaced on every valid /window message (in the base_link frame), and those that the new kind does
+not have are removed. Once a second the node checks that move_group still has the stand; if not (first start, move_group
+restarted), it sends everything again. The squeegee tool is allowed to touch the glass or the face of the board (the
+blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and link_base to sit on the stand.
+The sizes come from window_washer_description/config/scene_sim.yaml for a window and board_scene.yaml for a board. The
+`scene_file` parameter replaces the file of its kind (a file with a `tray` is a board's) and gives the stand.
 """
 import os
 
@@ -19,7 +20,7 @@ from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.scene_objects import load_params, stand_box, window_boxes
+from window_washer.scene_objects import floor_box, load_params, stand_box, window_boxes
 from window_washer.window import quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
@@ -38,6 +39,10 @@ def collision_object(box):
     return obj
 
 
+def removal(name):
+    return CollisionObject(id=name, operation=CollisionObject.REMOVE)
+
+
 def allow_collision(acm, a, b):
     """Allow contact between links/objects a and b in a moveit_msgs/AllowedCollisionMatrix (in place)."""
     for name in (a, b):
@@ -53,9 +58,13 @@ def allow_collision(acm, a, b):
 class SceneObjects(Node):
     def __init__(self):
         super().__init__("scene_objects")
-        default_file = os.path.join(get_package_share_directory("window_washer_description"), "config", "scene_sim.yaml")
-        self.window_params = load_params(self.declare_parameter("scene_file", default_file).value)
-        self.stand_size = self.window_params.pop("stand_size")       # the rest are window_boxes arguments
+        config = os.path.join(get_package_share_directory("window_washer_description"), "config")
+        scene_file = self.declare_parameter("scene_file", os.path.join(config, "scene_sim.yaml")).value
+        self.params = {}                            # kind of the /window message -> window_boxes arguments
+        for path in (os.path.join(config, "scene_sim.yaml"), os.path.join(config, "board_scene.yaml"), scene_file):
+            params = load_params(path)
+            self.stand_size = params.pop("stand_size")               # the last file counts: scene_file
+            self.params["board" if params["board"] else "window"] = params
         self.tool_link = self.declare_parameter("tool_link", "other_geometry_link").value   # xarm_ros2 add_other_geometry
         self.base_link = self.declare_parameter("base_link", "link_base").value
         self.get_scene = self.create_client(GetPlanningScene, "/get_planning_scene")
@@ -75,16 +84,21 @@ class SceneObjects(Node):
         self.get_scene.call_async(req).add_done_callback(self.on_scene)
 
     def on_scene(self, future):
-        """No stand in the scene: add it, the allowed collisions (the ACM is sent whole, so it was read first) and the
-        last window."""
+        """No stand in the scene: add it, the floor, the allowed collisions (the ACM is sent whole, so it was read first)
+        and the last window. Otherwise remove what a previous scene_objects process left from another kind of window."""
         scene = future.result().scene
-        if any(o.id == "stand" for o in scene.world.collision_objects):
+        present = {o.id for o in scene.world.collision_objects}
+        if "stand" in present:
+            wanted = {o.id for o in self.window_objects}
+            old = sorted(i for i in present if i.startswith("window_") and i not in wanted)
+            if wanted and old:
+                self.apply(PlanningScene(), [removal(i) for i in old])
             return
         acm = scene.allowed_collision_matrix
         allow_collision(acm, self.base_link, "stand")
         allow_collision(acm, self.tool_link, "window_glass")       # not window_glass_limit: that one stops the tool
-        stand = stand_box(self.stand_size, self.base_link)
-        self.apply(PlanningScene(allowed_collision_matrix=acm), [collision_object(stand), *self.window_objects])
+        below = [collision_object(box(self.stand_size, self.base_link)) for box in (stand_box, floor_box)]
+        self.apply(PlanningScene(allowed_collision_matrix=acm), [*below, *self.window_objects])
 
     def on_window(self, msg):
         if msg.header.frame_id != self.base_link:
@@ -96,8 +110,14 @@ class SceneObjects(Node):
         except ValueError as e:
             self.get_logger().error(f"window ignored: {e}")
             return
-        self.window_objects = [collision_object(b) for b in window_boxes(window, **self.window_params)]
-        self.apply(PlanningScene(), self.window_objects)           # same ids: replace the previous window
+        if window.kind not in self.params:
+            self.get_logger().error(f"window ignored: unknown kind '{window.kind}', must be one of {sorted(self.params)}")
+            return
+        previous = [o.id for o in self.window_objects]
+        self.window_objects = [collision_object(b) for b in window_boxes(window, **self.params[window.kind])]
+        ids = {o.id for o in self.window_objects}
+        # one message, so there is never half a window: same ids replace the previous objects, the rest of them go
+        self.apply(PlanningScene(), self.window_objects + [removal(i) for i in previous if i not in ids])
 
     def apply(self, scene, objects):
         """Send `scene` with `objects` to move_group as a diff."""

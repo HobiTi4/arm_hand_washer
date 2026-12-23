@@ -1,8 +1,13 @@
-"""The scene_objects node without MoveIt: message helpers, scene_file parameter, which windows it accepts (needs
-moveit_msgs: runs under colcon test)."""
+"""The scene_objects node without MoveIt: message helpers, scene_file parameter, which windows it accepts, what it sends
+(needs moveit_msgs: runs under colcon test)."""
+from dataclasses import replace
+
 import numpy as np
+import pytest
 import rclpy
 from moveit_msgs.msg import AllowedCollisionEntry, AllowedCollisionMatrix, CollisionObject
+from moveit_msgs.srv import GetPlanningScene
+from rclpy.task import Future
 
 from window_washer.scene_objects import Box
 from window_washer.scene_objects_node import SceneObjects, allow_collision, collision_object
@@ -31,39 +36,94 @@ def test_allow_collision_adds_names_and_keeps_entries():
                                                           [True, False, False]]
 
 
-def test_sizes_come_from_the_scene_file(tmp_path):
+WINDOW_FILE = ("frame: {width: 0.07, depth: 0.08, lip: 0.02}\nglass: {thickness: 0.004}\n"
+               "sill: {depth: 0.3, thickness: 0.04, overhang: 0.1}\nstand: {size: [0.4, 0.5, 0.9]}\n")
+WINDOW_PARAMS = dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_thickness=0.004, sill_depth=0.3,
+                     sill_thickness=0.04, sill_overhang=0.1, board=False, wall_lip=None)
+
+
+@pytest.fixture
+def make_node():
+    """make_node(scene file or None) -> SceneObjects whose messages to move_group land in node.sent."""
+    nodes = []
+
+    def make(scene_file=None):
+        rclpy.init(args=["--ros-args", "-p", f"scene_file:={scene_file}"] if scene_file else None)
+        node = SceneObjects()
+        node.sent = []
+        node.apply = lambda scene, objects: node.sent.append(objects)
+        nodes.append(node)
+        return node
+
+    yield make
+    for node in nodes:
+        node.destroy_node()
+    rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize("kind", ["window", "board"])
+def test_scene_file_replaces_the_sizes_of_its_kind_and_the_stand(make_node, tmp_path, kind):
     path = tmp_path / "scene.yaml"
-    path.write_text("frame: {width: 0.07, depth: 0.08, lip: 0.02}\nglass: {thickness: 0.004}\n"
-                    "sill: {depth: 0.3, thickness: 0.04, overhang: 0.1}\nstand: {size: [0.4, 0.5, 0.9]}\n")
-    rclpy.init(args=["--ros-args", "-p", f"scene_file:={path}"])
-    try:
-        node = SceneObjects()
-        assert node.stand_size == [0.4, 0.5, 0.9]
-        assert node.window_params == dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_thickness=0.004,
-                                          sill_depth=0.3, sill_thickness=0.04, sill_overhang=0.1)
-        node.destroy_node()
-    finally:
-        rclpy.try_shutdown()
+    path.write_text(WINDOW_FILE if kind == "window" else WINDOW_FILE.replace("sill", "tray") + "wall: {lip: -0.03}\n")
+    node = make_node(path)
+    assert node.stand_size == [0.4, 0.5, 0.9]
+    assert node.params[kind] == (WINDOW_PARAMS if kind == "window" else {**WINDOW_PARAMS, "board": True, "wall_lip": -0.03})
+    other = node.params["board" if kind == "window" else "window"]           # the generated file
+    assert other["board"] == (kind == "window") and other["frame_width"] == (0.02 if kind == "window" else 0.05)
 
 
-def test_bad_windows_are_ignored():
+def ids(objects, operation=CollisionObject.ADD):
+    return {o.id for o in objects if o.operation == operation}
+
+
+def test_objects_follow_the_kind_of_the_window(make_node):
+    node = make_node()
+    window = Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0)
+    node.on_window(to_msg(window))
+    assert "window_sill" in ids(node.sent[0]) and not ids(node.sent[0], CollisionObject.REMOVE)
+    node.on_window(to_msg(replace(window, kind="board")))                    # one message: new objects in, old ones out
+    assert {"window_tray", "window_wall", "window_glass"} <= ids(node.sent[1])
+    gone = ids(node.sent[1], CollisionObject.REMOVE)
+    assert gone == ids(node.sent[0]) - ids(node.sent[1]) and {"window_sill", "window_wall_top"} <= gone
+    assert ids(node.window_objects) == ids(node.sent[1]) and not ids(node.window_objects, CollisionObject.REMOVE)
+    node.on_window(to_msg(replace(window, kind="door")))
+    assert len(node.sent) == 2
+
+
+def planning_scene(*names):
+    """The answer of /get_planning_scene as a finished future."""
+    future = Future()
+    response = GetPlanningScene.Response()
+    response.scene.world.collision_objects = [CollisionObject(id=n) for n in names]
+    future.set_result(response)
+    return future
+
+
+def test_move_group_gets_everything_once_and_loses_the_leftovers(make_node):
+    node = make_node()
+    node.on_scene(planning_scene("stand", "window_sill"))                    # no window yet: keep what is there
+    assert node.sent == []
+    node.on_window(to_msg(Window(np.array([0.75, 0.0, 0.4]), np.eye(3), 1.2, 0.9, kind="board")))
+    board = ids(node.sent.pop())
+    node.on_scene(planning_scene())                                          # a new move_group
+    assert ids(node.sent.pop()) == board | {"stand", "floor"}
+    node.on_scene(planning_scene("stand", "floor", "somebody_elses", *board))
+    assert node.sent == []
+    # another scene_objects process had put a window there before this one started
+    node.on_scene(planning_scene("stand", "floor", "somebody_elses", "window_sill", *board))
+    assert ids(node.sent[0], CollisionObject.REMOVE) == {"window_sill"} and not ids(node.sent[0])
+
+
+def test_bad_windows_are_ignored(make_node):
     """NaN sizes and windows in another frame must not replace the valid obstacles, nor stop the node."""
-    rclpy.init()
-    try:
-        node = SceneObjects()
-        sent = []
-        node.apply = lambda scene, objects: sent.append(objects)
-        good = to_msg(Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0))
-        node.on_window(good)
-        assert len(sent) == 1 and node.window_objects == sent[0]
+    node = make_node()
+    node.on_window(to_msg(Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0)))
+    assert len(node.sent) == 1 and node.window_objects == node.sent[0]
 
-        nan_height, zero_quaternion, camera_frame = (to_msg(Window(np.zeros(3), np.eye(3), 0.8, 1.0)) for _ in range(3))
-        nan_height.height = float("nan")
-        zero_quaternion.pose.orientation.w = 0.0
-        camera_frame.header.frame_id = "camera_link"
-        for bad in (nan_height, zero_quaternion, camera_frame):
-            node.on_window(bad)
-        assert len(sent) == 1 and node.window_objects == sent[0]
-        node.destroy_node()
-    finally:
-        rclpy.try_shutdown()
+    nan_height, zero_quaternion, camera_frame = (to_msg(Window(np.zeros(3), np.eye(3), 0.8, 1.0)) for _ in range(3))
+    nan_height.height = float("nan")
+    zero_quaternion.pose.orientation.w = 0.0
+    camera_frame.header.frame_id = "camera_link"
+    for bad in (nan_height, zero_quaternion, camera_frame):
+        node.on_window(bad)
+    assert len(node.sent) == 1 and node.window_objects == node.sent[0]
