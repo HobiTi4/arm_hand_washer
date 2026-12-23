@@ -15,8 +15,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
 from window_washer.contact_force import JOINTS, ArmModel, normal_force
-
-WRENCH_TOPIC = "/contact_wrench_estimate"
+from window_washer.topics import WRENCH_TOPIC
 
 
 class ContactMonitor(Node):
