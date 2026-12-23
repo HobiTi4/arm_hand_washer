@@ -3,68 +3,23 @@
 The estimate uses xarm7_tool.xml (the model the contact_monitor node loads), the truth is the glass contact force
 of scene_window.xml. Checked: a perfect model, a wrong tool mass in the model, torque noise, and no contact.
 """
-import sys
-from pathlib import Path
-
+import generate
 import mujoco
 import numpy as np
 import pytest
+import simlib
+from helpers import press
+from window_washer.contact_force import ArmModel, normal_force
 
-ROOT = Path(__file__).resolve().parents[2]
-SIM = ROOT / "sim" / "xarm7_window_head"
-sys.path.insert(0, str(SIM / "scripts"))
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-import simlib  # noqa: E402
-from window_washer.contact_force import ArmModel, normal_force  # noqa: E402
-
-SCENE_XML = SIM / "mjcf" / "scene_window.xml"
-TOOL_XML = SIM / "mjcf" / "xarm7_tool.xml"
-DEPTHS_MM = (0.0, 3.0, 6.0, 9.0, 12.0)                              # TCP target behind the glass surface
-R_PRESS = np.column_stack([[0, 1, 0], [0, 0, 1], [1, 0, 0]])   # blade along world y, TCP z into the glass (+x)
+DEPTHS_MM = (0.0, 3.0, 6.0, 9.0, 12.0)                         # TCP target behind the glass surface
 TOOL_BODIES = ("tool", "blade")                                # tool + blade, the payload whose mass may be off
 # torque noise per sample: 1 % of each motor's torque limit (0.8 ... 0.18 N*m), the order of a current-based estimate
-NOISE_SIGMA = 0.01 * np.array([80, 80, 60, 48, 42, 24, 18])
-
-
-def glass_normal_force(m, d):
-    """Sum of the normal forces of all contacts with the glass [N]."""
-    g, f, total = m.geom("glass").id, np.zeros(6), 0.0
-    for i in range(d.ncon):
-        if g in (d.contact[i].geom1, d.contact[i].geom2):
-            mujoco.mj_contactForce(m, d, i, f)
-            total += f[0]
-    return total
-
-
-def press(depth, height=1.30, settle_s=4.0):
-    """Approach from 10 mm off the glass, press to `depth` [m] behind it (< 0: stop in front), settle under pd_gravity.
-
-    Returns (m, d, q, tau_motor, true normal force).
-    """
-    m = mujoco.MjModel.from_xml_path(str(SCENE_XML))
-    d = mujoco.MjData(m)
-    gx = m.body("window").pos[0]
-    q_off, e1 = simlib.ik(m, d, "tool_tcp", np.array([gx - 0.010, 0.0, height]), R_PRESS)
-    q_in, e2 = simlib.ik(m, d, "tool_tcp", np.array([gx + depth, 0.0, height]), R_PRESS, q0=q_off)
-    assert max(e1, e2) < 1e-5
-    d.qpos[:] = 0.0
-    d.qpos[:7] = q_off
-    mujoco.mj_forward(m, d)
-    n_ramp, n = 500, int(settle_s / m.opt.timestep)
-    for k in range(n):
-        q_des = q_off + min(k / n_ramp, 1.0) * (q_in - q_off)
-        d.ctrl[:7] = simlib.pd_gravity(m, d, q_des)
-        mujoco.mj_step(m, d)
-    # soft contacts let the pressed blade creep (~1e-3 rad/s): quasi-static, the joint damping torque is ~0.01 N*m
-    assert np.abs(d.qvel[:7]).max() < 3e-3, "the arm did not settle"
-    others = {m.geom(c.geom1).name for c in d.contact} | {m.geom(c.geom2).name for c in d.contact}
-    assert others <= {"glass", "tool_rubber"}, f"unexpected contacts: {others}"
-    return m, d, d.qpos[:7].copy(), d.qfrc_actuator[:7].copy(), glass_normal_force(m, d)
+NOISE_SIGMA = 0.01 * np.array(generate.TAU_LIMIT)
 
 
 def scaled_tool_mass(scale):
     """ArmModel of xarm7_tool.xml with the tool + blade mass (and inertia) scaled: a wrong payload in the model."""
-    mm = mujoco.MjModel.from_xml_path(str(TOOL_XML))
+    mm = mujoco.MjModel.from_xml_path(str(simlib.TOOL_XML))
     for b in TOOL_BODIES:
         mm.body_mass[mm.body(b).id] *= scale
         mm.body_inertia[mm.body(b).id] *= scale
@@ -83,7 +38,7 @@ def evaluate(pressed, n_noise=400, seed=0):
     `noise_std`: one sample; averaging n samples divides it by sqrt(n) (the noise is zero-mean, the estimate linear).
     """
     rng = np.random.default_rng(seed)
-    perfect, heavy, light = ArmModel(str(TOOL_XML)), scaled_tool_mass(1.2), scaled_tool_mass(0.8)
+    perfect, heavy, light = ArmModel(str(simlib.TOOL_XML)), scaled_tool_mass(1.2), scaled_tool_mass(0.8)
     rows = []
     for (_, _, q, tau, f_true), depth in zip(pressed, DEPTHS_MM, strict=True):
         w, wh, wl = perfect.wrench(q, tau), heavy.wrench(q, tau), light.wrench(q, tau)
@@ -119,5 +74,5 @@ def test_estimate_matches_the_contact_force(pressed, out_dir):
 def test_no_contact_estimates_zero():
     _, d, q, tau, f_true = press(-0.030)                       # stops 30 mm in front of the glass
     assert d.ncon == 0 and f_true == 0.0
-    w = ArmModel(str(TOOL_XML)).wrench(q, tau)
+    w = ArmModel(str(simlib.TOOL_XML)).wrench(q, tau)
     assert np.abs(w[:3]).max() < 0.05

@@ -1,25 +1,14 @@
 """The window model (window_washer.window) and the scene's ground-truth window in config/window_sim.yaml."""
-import sys
-from pathlib import Path
-
-import mujoco
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.window import Window, matrix_from_quat_xyzw, quat_xyzw_from_matrix  # noqa: E402
-
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
-SCENE_XML = ROOT / "sim" / "xarm7_window_head" / "mjcf" / "scene_window.xml"
+import simlib
+from simlib import WINDOW_SIM
+from window_washer.window import Window, matrix_from_quat_xyzw, quat_xyzw_from_matrix
 
 
 @pytest.fixture(scope="module")
 def scene():
-    m = mujoco.MjModel.from_xml_path(str(SCENE_XML))
-    d = mujoco.MjData(m)
-    mujoco.mj_forward(m, d)
-    return m, d
+    return simlib.load_scene()
 
 
 def test_window_sim_matches_the_glass_in_the_scene(scene):

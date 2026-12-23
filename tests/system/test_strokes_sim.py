@@ -3,20 +3,11 @@ without collisions, self-collisions included (arm links checked through their me
 
 Without the default drag angle the tool stem hits the window sill in the last centimetres of the lanes.
 """
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "sim" / "xarm7_window_head" / "scripts"))
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-import simlib  # noqa: E402
-from window_washer.strokes import DRAG_DEG, lane_offsets, tcp_rotation, wipe_strokes  # noqa: E402
-from window_washer.window import Window  # noqa: E402
-
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
+import simlib
+from window_washer.strokes import DRAG_DEG, lane_offsets, tcp_rotation, wipe_strokes
+from window_washer.window import Window
 IK_TOL = 1e-5
 BLADE_ON_GLASS = ("glass", "tool_rubber")
 
@@ -29,7 +20,7 @@ def scene():
     rng = np.random.default_rng(0)
     lo, hi = np.maximum(m.jnt_range[:7, 0], -np.pi), np.minimum(m.jnt_range[:7, 1], np.pi)
     seeds = [simlib.WORK_Q] + [rng.uniform(lo, hi) for _ in range(29)]      # the lane tops need many restarts
-    return m, d, Window.from_yaml(WINDOW_SIM), to_world, seeds
+    return m, d, Window.from_yaml(simlib.WINDOW_SIM), to_world, seeds
 
 
 def solve(m, d, p, R, q_prev, seeds):

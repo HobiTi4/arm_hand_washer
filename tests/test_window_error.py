@@ -1,16 +1,9 @@
 """The known window error of the simulated window source (window_washer.window_error)."""
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.window import Window  # noqa: E402
-from window_washer.window_error import apply_error, axis_angle_matrix  # noqa: E402
-
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
+from simlib import WINDOW_SIM
+from window_washer.window import Window
+from window_washer.window_error import apply_error, axis_angle_matrix
 
 
 @pytest.fixture

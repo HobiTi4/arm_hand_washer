@@ -1,18 +1,10 @@
 """Collision boxes of window_washer.scene_objects against the MuJoCo scene (config/scene_sim.yaml + window_sim.yaml)."""
-import sys
-from pathlib import Path
-
-import mujoco
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.scene_objects import load_params, stand_box, window_boxes  # noqa: E402
-from window_washer.window import Window  # noqa: E402
-
-CONFIG = ROOT / "ros_ws" / "src" / "window_washer_description" / "config"
-SCENE_XML = ROOT / "sim" / "xarm7_window_head" / "mjcf" / "scene_window.xml"
+import simlib
+from simlib import CONFIG
+from window_washer.scene_objects import load_params, stand_box, window_boxes
+from window_washer.window import Window
 # computed box -> MJCF geom (the MJCF's frame_left is at world +y, i.e. window -x)
 GEOMS = {"window_frame_top": "frame_top", "window_frame_bottom": "frame_bottom", "window_frame_pos_x": "frame_right",
          "window_frame_neg_x": "frame_left", "window_sill": "sill", "window_glass": "glass", "stand": "stand"}
@@ -20,9 +12,7 @@ GEOMS = {"window_frame_top": "frame_top", "window_frame_bottom": "frame_bottom",
 
 @pytest.fixture(scope="module")
 def scene():
-    m = mujoco.MjModel.from_xml_path(str(SCENE_XML))
-    d = mujoco.MjData(m)
-    mujoco.mj_forward(m, d)
+    m, d = simlib.load_scene()
     return m, d
 
 

@@ -9,12 +9,22 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-SCENE_XML = Path(__file__).resolve().parents[1] / "mjcf" / "scene_window.xml"
+SIM = Path(__file__).resolve().parents[1]
+SCENE_XML = SIM / "mjcf" / "scene_window.xml"                 # arm on a stand in front of a window
+TOOL_XML = SIM / "mjcf" / "xarm7_tool.xml"                    # arm + tool only
+CONFIG = SIM.parents[1] / "ros_ws" / "src" / "window_washer_description" / "config"
+WINDOW_SIM = CONFIG / "window_sim.yaml"                       # the scene's window (ground truth)
 ARM_LINKS = ("link_base", *(f"link{i}" for i in range(1, 8)))
+
+# TCP orientation with the blade horizontal (along world y) and TCP z pressing into the glass (world +x)
+R_PRESS = np.column_stack([[0.0, 1, 0], [0, 0, 1], [1, 0, 0]])
 
 # Working pose: rubber edge on the glass at 1.30 m, blade horizontal, TCP z into the glass; free of collisions in both
 # the physics model and the MoveIt-like one (load_scene(self_collisions=True)). In the zero pose the blade hits the stand.
 WORK_Q = np.array([1.846, 2.024, -0.974, 0.694, -1.611, 0.91, 2.59])
+# The working pose of the old scene (glass 0.55 m away): the wrist folded over the arm base. MoveIt rejects it
+# (link5/link6 on link_base and the stand); MuJoCo sees that only with load_scene(self_collisions=True).
+FOLDED_Q = np.array([3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571])
 
 
 def load_scene(path=SCENE_XML, self_collisions=False):

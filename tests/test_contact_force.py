@@ -1,12 +1,6 @@
 """Contact force from joint torques (window_washer.contact_force): the damped J^T inverse, pure numpy."""
-import sys
-from pathlib import Path
-
 import numpy as np
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.contact_force import external_wrench, normal_force  # noqa: E402
+from window_washer.contact_force import external_wrench, normal_force
 
 
 def test_wrench_is_recovered_from_joint_torques():

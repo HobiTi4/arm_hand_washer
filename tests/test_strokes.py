@@ -1,19 +1,12 @@
 """Wiping stroke generator (window_washer.strokes): lanes cover the glass, poses face the glass, errors on bad input."""
 import math
-import sys
-from pathlib import Path
 
+import generate
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-sys.path.insert(0, str(ROOT / "sim" / "xarm7_window_head" / "scripts"))
-import generate  # noqa: E402
-from window_washer.strokes import BLADE_LENGTH, LABELS, lane_offsets, wipe_strokes  # noqa: E402
-from window_washer.window import Window, matrix_from_quat_xyzw  # noqa: E402
-
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
+from simlib import WINDOW_SIM
+from window_washer.strokes import BLADE_LENGTH, LABELS, lane_offsets, wipe_strokes
+from window_washer.window import Window, matrix_from_quat_xyzw
 
 
 def tilted_window(width=1.3, height=0.7):

@@ -1,17 +1,14 @@
 """Node window_source: publishes the scene's ground-truth window on /window, latched, with an optional known error."""
 import os
 import select
-import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
+from helpers import start, stop
+from simlib import WINDOW_SIM
 
 
 def receive_window(rclpy, params, timeout=20.0):
@@ -20,10 +17,9 @@ def receive_window(rclpy, params, timeout=20.0):
     from window_washer_msgs.msg import Window as WindowMsg
 
     args = [a for name, value in params.items() for a in ("-p", f"{name}:={value}")]
-    proc = subprocess.Popen(["ros2", "run", "window_washer", "window_source", "--ros-args", *args],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            env={**os.environ, "PYTHONUNBUFFERED": "1", "RCUTILS_LOGGING_BUFFERED_STREAM": "0"},
-                            start_new_session=True)  # own process group: `ros2 run` and the node are stopped together
+    proc = start(["ros2", "run", "window_washer", "window_source", "--ros-args", *args],
+                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                 env={**os.environ, "PYTHONUNBUFFERED": "1", "RCUTILS_LOGGING_BUFFERED_STREAM": "0"})
     node = rclpy.create_node("window_source_test")
     try:
         # subscribe only after the node logged that it published: the message must come from the latched history
@@ -43,12 +39,7 @@ def receive_window(rclpy, params, timeout=20.0):
         return got[0]
     finally:
         node.destroy_node()
-        os.killpg(proc.pid, signal.SIGINT)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+        stop(proc)
 
 
 def test_publishes_ground_truth_latched(ros):
