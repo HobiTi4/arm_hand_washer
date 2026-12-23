@@ -1,0 +1,154 @@
+"""The mujoco_arm node: the trajectory action, /joint_states with effort and the contact force, alone and behind MoveIt."""
+import subprocess
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from helpers import start, stop
+from plane_error import lane
+from window_washer.arm_sim import START_Q
+from window_washer.contact_force import JOINTS
+from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, TRAJECTORY_ACTION
+
+
+@pytest.fixture
+def client(ros):
+    """A node with what the arm published so far (states: (t, q, qd, effort), force: (t, N), estimate: (t, N)) and the
+    trajectory action."""
+    from control_msgs.action import FollowJointTrajectory
+    from geometry_msgs.msg import WrenchStamped
+    from rclpy.action import ActionClient
+    from sensor_msgs.msg import JointState
+    from std_msgs.msg import Float64
+
+    node = ros.create_node("mujoco_arm_test")
+    c = SimpleNamespace(node=node, states=[], force=[], estimate=[])
+    c.action = ActionClient(node, FollowJointTrajectory, TRAJECTORY_ACTION)
+
+    def on_state(msg):
+        assert list(msg.name) == JOINTS
+        c.states.append((time.monotonic(), np.array(msg.position), np.array(msg.velocity), np.array(msg.effort)))
+    node.create_subscription(JointState, JOINT_STATES_TOPIC, on_state, 100)
+    node.create_subscription(Float64, FORCE_TRUE_TOPIC, lambda m: c.force.append((time.monotonic(), m.data)), 100)
+    node.create_subscription(WrenchStamped, "/contact_wrench_estimate",
+                             lambda m: c.estimate.append((time.monotonic(), m.wrench.force.z)), 100)
+
+    def wait(done, timeout):
+        """Spin until done() or for `timeout` seconds; returns done()."""
+        end = time.monotonic() + timeout
+        while not done() and time.monotonic() < end:
+            ros.spin_once(node, timeout_sec=0.05)
+        return done()
+
+    def send(t, q, qd=None, names=JOINTS):
+        """Send a trajectory; returns the goal handle once it is accepted or rejected."""
+        future = c.action.send_goal_async(FollowJointTrajectory.Goal(trajectory=trajectory(t, q, qd, names)))
+        assert wait(future.done, 10.0), "no answer from the action server"
+        return future.result()
+
+    def result(handle, timeout):
+        future = handle.get_result_async()
+        assert wait(future.done, timeout), "no result"
+        return future.result()
+    c.wait, c.send, c.result = wait, send, result
+    yield c
+    node.destroy_node()
+
+
+def trajectory(t, q, qd=None, names=JOINTS):
+    from builtin_interfaces.msg import Duration
+    from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+    points = [JointTrajectoryPoint(positions=np.asarray(qi, float).tolist(), velocities=[] if qd is None else qd[i].tolist(),
+                                   time_from_start=Duration(sec=int(ti), nanosec=int(round(ti % 1 * 1e9))))
+              for i, (ti, qi) in enumerate(zip(t, q, strict=True))]
+    return JointTrajectory(joint_names=list(names), points=points)
+
+
+def logged(name, out_dir, commands):
+    """Start commands with their output in out_dir/name; returns the processes."""
+    with open(out_dir / name, "w") as log:
+        return [start(cmd, stdout=log, stderr=subprocess.STDOUT) for cmd in commands]
+
+
+def test_lane_cancel_and_rejection(client, out_dir):
+    """The node alone: bad goals are rejected, a lane presses the blade with ~20 N, a cancelled lane stops at once."""
+    from action_msgs.msg import GoalStatus
+    c, (t, q, qd, on) = client, lane(v_top=0.48, v_bottom=0.36)
+    procs = logged("mujoco_arm.log", out_dir, [
+        ["ros2", "run", "window_washer", "mujoco_arm", "--ros-args", "-p", f"initial_q:={q[0].tolist()}"],
+        ["ros2", "run", "window_washer", "contact_monitor"]])
+    try:
+        assert c.wait(lambda: c.states and c.estimate and c.action.server_is_ready(), 30.0)
+        for bad in (dict(t=t, q=q, names=[*JOINTS[:6], "gripper"]), dict(t=[1.0, 1.0], q=q[:2]), dict(t=[], q=[]),
+                    dict(t=[1.0], q=[q[0][:6]]), dict(t=[1.0], q=[q[0] * np.nan]), dict(t=[1.0], q=q[:1], qd=np.full((1, 7), 0.1))):
+            assert not c.send(**bad).accepted, bad
+        assert max(abs(f) for _, f in c.estimate) < 1.0, "the efforts look like contact while the arm stands in the air"
+
+        t0 = time.monotonic()
+        res = c.result(c.send(t, q, qd), t[-1] + 10.0)
+        assert res.status == GoalStatus.STATUS_SUCCEEDED and res.result.error_code == 0
+        assert t[-1] - 0.1 < time.monotonic() - t0 < 1.5 * t[-1], "not in real time"
+        assert np.allclose(c.states[-1][1], q[-1], atol=2e-3)
+        during = lambda rows: np.array([v for ti, v in rows if t0 + t[on][0] + 0.1 < ti < t0 + t[on][-1]])
+        force, estimate = during(c.force), during(c.estimate)
+        rate = len([s for s in c.states if s[0] > t0]) / (time.monotonic() - t0)
+        print(f"wiping: true {force.mean():.1f} N [{force.min():.1f}, {force.max():.1f}], contact_monitor {estimate.mean():.1f} N,"
+              f" /joint_states {rate:.0f} Hz")
+        assert 17.0 < force.min() and force.max() < 23.0
+        assert abs(estimate.mean() - force.mean()) < 5.0        # the monitor does not know the friction of moving joints
+        assert 25 < rate < 110                                  # 100 Hz; less on an overloaded machine
+
+        # back to the start and down again, cancelled while wiping
+        assert c.result(c.send([2.0, 4.0], [q[0], q[0]]), 15.0).status == GoalStatus.STATUS_SUCCEEDED
+        handle = c.send(t, q, qd)
+        c.wait(lambda: False, 3.5)
+        assert np.abs(c.states[-1][2]).max() > 0.02, "the arm should be moving"
+        t0, cancel = time.monotonic(), handle.cancel_goal_async()
+        res = c.result(handle, 5.0)
+        assert cancel.done() and res.status == GoalStatus.STATUS_CANCELED
+        c.wait(lambda: False, 1.0)
+        still = next(s for s in c.states if s[0] > t0 and np.abs(s[2]).max() < 1e-2)
+        print(f"cancel: still after {still[0] - t0:.2f} s, moved {np.abs(c.states[-1][1] - still[1]).max():.1e} rad since")
+        assert still[0] - t0 < 0.5
+        assert np.abs(c.states[-1][1] - still[1]).max() < 2e-3
+        assert c.force[-1][1] > 10.0                            # it holds where it was, on the glass
+    finally:
+        for p in procs:
+            stop(p)
+    assert "COLLISION" not in (out_dir / "mujoco_arm.log").read_text()
+
+
+def test_moveit_drives_the_simulated_arm(client, out_dir):
+    """mujoco_moveit.launch.py: MoveIt plans from the arm's start pose to the top of a lane and executes it."""
+    from moveit_msgs.action import MoveGroup
+    from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
+    from rclpy.action import ActionClient
+    c, goal_q = client, lane(v_top=0.48, v_bottom=0.47)[1][0]
+    procs = logged("mujoco_moveit.log", out_dir, [
+        ["ros2", "launch", "window_washer_description", "mujoco_moveit.launch.py", "show_rviz:=false"],
+        ["ros2", "run", "window_washer", "scene_objects"], ["ros2", "run", "window_washer", "window_source"]])
+    try:
+        move_group = ActionClient(c.node, MoveGroup, "/move_action")
+        assert c.wait(lambda: c.states and move_group.server_is_ready(), 120.0), "the launch did not come up"
+        assert np.allclose(c.states[-1][1], START_Q, atol=2e-3)
+        c.wait(lambda: False, 3.0)                              # the planning scene gets the window
+        goal = MoveGroup.Goal()
+        goal.request.group_name = "xarm7"
+        goal.request.allowed_planning_time = 10.0
+        goal.request.num_planning_attempts = 5
+        goal.request.max_velocity_scaling_factor = goal.request.max_acceleration_scaling_factor = 0.3
+        goal.request.goal_constraints = [Constraints(joint_constraints=[
+            JointConstraint(joint_name=j, position=float(x), tolerance_above=1e-3, tolerance_below=1e-3, weight=1.0)
+            for j, x in zip(JOINTS, goal_q, strict=True)])]
+        future = move_group.send_goal_async(goal)
+        assert c.wait(future.done, 20.0) and future.result().accepted
+        res = c.result(future.result(), 60.0).result
+        assert res.error_code.val == MoveItErrorCodes.SUCCESS, res.error_code
+        c.wait(lambda: False, 0.5)
+        assert np.allclose(c.states[-1][1], goal_q, atol=5e-3)
+        assert "controller_manager" not in c.node.get_node_names(), "ros2_control is running too"
+    finally:
+        for p in procs:
+            stop(p)
+    assert "COLLISION" not in (out_dir / "mujoco_moveit.log").read_text()
