@@ -109,10 +109,11 @@ class ArmExecutor:
                     raise ArmError(f"not ready after {timeout:g} s: {e}") from e
             time.sleep(0.2)
 
-    def current_q(self):
-        """Measured joint1..joint7 [rad]; ArmError if the last joint state is older than STALE_AFTER."""
+    def current_q(self, stalled=0.0):
+        """Measured joint1..joint7 [rad]; ArmError if the last joint state is older than STALE_AFTER, not counting the
+        `stalled` seconds in which this process itself did not run."""
         stamp, q = self._joints
-        age = time.monotonic() - stamp
+        age = time.monotonic() - stamp - stalled
         if age > STALE_AFTER:
             raise ArmError("no joint states" + (f" for {age:.2f} s" if q is not None else " received yet"))
         return q
@@ -328,11 +329,17 @@ class ArmExecutor:
             raise ArmError(f"{what}: rejected by the controller")
         done, result = threading.Event(), handle.get_result_async()
         result.add_done_callback(lambda _: done.set())
-        deadline = time.monotonic() + _duration(trajectory) + 3.0
+        tick, heard, stalled = time.monotonic(), 0.0, 0.0
+        deadline = tick + _duration(trajectory) + 3.0
         try:
             while not done.wait(0.02):
                 self._check_not_stopped(what)
-                self.current_q()
+                # this loop late by > 50 ms: the computer did not run this process, that time is no silence of the arm
+                if self._joints[0] != heard:
+                    heard, stalled = self._joints[0], 0.0
+                now = time.monotonic()
+                tick, stalled = now, stalled + max(0.0, now - tick - 0.05)
+                self.current_q(stalled)
                 if time.monotonic() > deadline:
                     raise ArmError(f"{what}: not finished 3 s after its planned end")
             self._check_not_stopped(what)

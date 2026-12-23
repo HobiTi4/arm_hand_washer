@@ -1,5 +1,6 @@
 """ArmExecutor.run_lane against a controller that misbehaves: every failure must end the lane, cancel the goal and block
 further motion. The real controller and MoveIt are in tests/system/test_executor.py."""
+import ctypes
 import threading
 import time
 from types import SimpleNamespace
@@ -127,8 +128,16 @@ def test_joint_states_stop_during_a_lane(rig):
     controller, arm = rig
     controller.ends = None
     threading.Timer(0.3, setattr, (controller, "publishes", False)).start()
-    assert fails(arm, "no joint states") < 1.0
+    assert 0.5 < fails(arm, "no joint states") < 0.8       # silent from 0.3 s on, noticed 0.3 s later
     assert controller.cancelled == 1
+
+
+def test_a_stall_of_this_process_is_no_silence_of_the_arm(rig):
+    controller, arm = rig
+    freeze = ctypes.PyDLL(None).usleep                     # PyDLL keeps the GIL: every Python thread stands still
+    for _ in range(5):
+        threading.Timer(0.1, freeze, (400_000,)).start()
+        arm.run_lane(LANE)
 
 
 def test_stop_that_overtakes_the_goal(rig):
