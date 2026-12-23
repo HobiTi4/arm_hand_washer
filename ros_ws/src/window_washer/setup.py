@@ -24,5 +24,6 @@ setup(
         "contact_monitor = window_washer.contact_monitor:main",
         "scene_objects = window_washer.scene_objects_node:main",
         "mujoco_arm = window_washer.mujoco_arm:main",
+        "safety_monitor = window_washer.safety_monitor:main",
     ]},
 )
