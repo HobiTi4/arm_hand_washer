@@ -1,7 +1,9 @@
 """scene_objects: the window's frame, sill and glass and the arm's stand as collision objects in MoveIt's planning scene.
 
-The stand is added once at start; the window objects are replaced on every /window message. The squeegee tool is
-allowed to touch the glass (the blade presses a few mm into it), and link_base to sit on the stand.
+The window objects are replaced on every valid /window message (in the base_link frame). Once a second the node checks
+that move_group still has the stand; if not (first start, move_group restarted), it sends everything again. The squeegee
+tool is allowed to touch the glass (the blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and
+link_base to sit on the stand.
 The sizes of the frame, sill, glass and stand come from the `scene_file` parameter (default:
 window_washer_description/config/scene_sim.yaml).
 """
@@ -20,6 +22,8 @@ from window_washer_msgs.msg import Window as WindowMsg
 from window_washer.scene_objects import load_params, stand_box, window_boxes
 from window_washer.window import quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
+
+CHECK_PERIOD = 1.0      # [s] between the checks that move_group still has the objects
 
 
 def collision_object(box):
@@ -56,47 +60,58 @@ class SceneObjects(Node):
         self.base_link = self.declare_parameter("base_link", "link_base").value
         self.get_scene = self.create_client(GetPlanningScene, "/get_planning_scene")
         self.apply_scene = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
-
-    def call(self, client, request):
-        """Blocking service call; only before spinning (from main)."""
-        while not client.wait_for_service(timeout_sec=2.0):
-            self.get_logger().info(f"waiting for {client.srv_name} (move_group)")
-        future = client.call_async(request)
-        rclpy.spin_until_future_complete(self, future)
-        return future.result()
-
-    def start(self):
-        """Add the stand and the allowed collisions (link_base on the stand, tool on the glass; the ACM is sent
-        whole, so it is read first), then follow /window."""
-        req = GetPlanningScene.Request()
-        req.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
-        acm = self.call(self.get_scene, req).scene.allowed_collision_matrix
-        allow_collision(acm, self.base_link, "stand")
-        allow_collision(acm, self.tool_link, "window_glass")
-        stand = stand_box(self.stand_size, self.base_link)
-        scene = PlanningScene(is_diff=True, allowed_collision_matrix=acm)
-        scene.robot_state.is_diff = True
-        scene.world.collision_objects = [collision_object(stand)]
-        ok = self.call(self.apply_scene, ApplyPlanningScene.Request(scene=scene)).success
-        self.get_logger().info(f"stand {stand.size.round(3).tolist()} under {self.base_link}: {'ok' if ok else 'FAILED'}")
+        self.window_objects = []                    # of the last valid /window message
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS)
+        self.create_timer(CHECK_PERIOD, self.check_scene)
+
+    def check_scene(self):
+        """Read the scene of move_group; on_scene fills it if it is a new one (first start, or move_group restarted)."""
+        if not self.get_scene.service_is_ready():
+            self.get_logger().info("waiting for move_group", throttle_duration_sec=5.0)
+            return
+        req = GetPlanningScene.Request()
+        req.components.components = (PlanningSceneComponents.WORLD_OBJECT_NAMES
+                                     | PlanningSceneComponents.ALLOWED_COLLISION_MATRIX)
+        self.get_scene.call_async(req).add_done_callback(self.on_scene)
+
+    def on_scene(self, future):
+        """No stand in the scene: add it, the allowed collisions (the ACM is sent whole, so it was read first) and the
+        last window."""
+        scene = future.result().scene
+        if any(o.id == "stand" for o in scene.world.collision_objects):
+            return
+        acm = scene.allowed_collision_matrix
+        allow_collision(acm, self.base_link, "stand")
+        allow_collision(acm, self.tool_link, "window_glass")       # not window_glass_limit: that one stops the tool
+        stand = stand_box(self.stand_size, self.base_link)
+        self.apply(PlanningScene(allowed_collision_matrix=acm), [collision_object(stand), *self.window_objects])
 
     def on_window(self, msg):
-        boxes = window_boxes(from_msg(msg), **self.window_params)
-        scene = PlanningScene(is_diff=True)
-        scene.robot_state.is_diff = True
-        scene.world.collision_objects = [collision_object(b) for b in boxes]   # same ids: replace the previous
-        names = [b.name for b in boxes]
+        if msg.header.frame_id != self.base_link:
+            # MoveIt would place a window in a moving frame by the arm's pose now, not when the window was measured
+            self.get_logger().error(f"window ignored: frame_id '{msg.header.frame_id}', must be '{self.base_link}'")
+            return
+        try:
+            window = from_msg(msg)
+        except ValueError as e:
+            self.get_logger().error(f"window ignored: {e}")
+            return
+        self.window_objects = [collision_object(b) for b in window_boxes(window, **self.window_params)]
+        self.apply(PlanningScene(), self.window_objects)           # same ids: replace the previous window
+
+    def apply(self, scene, objects):
+        """Send `scene` with `objects` to move_group as a diff."""
+        scene.is_diff = scene.robot_state.is_diff = True
+        scene.world.collision_objects = objects
         future = self.apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
         future.add_done_callback(lambda f: self.get_logger().info(
-            f"window objects {names}: {'ok' if f.result() and f.result().success else 'FAILED'}"))
+            f"objects {[o.id for o in objects]}: {'ok' if f.result() and f.result().success else 'FAILED'}"))
 
 
 def main():
     rclpy.init()
     node = SceneObjects()
     try:
-        node.start()
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass

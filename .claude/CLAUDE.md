@@ -1,6 +1,6 @@
 # arm_hand_washer
 
-UFactory xArm7 with a 3D-printed squeegee tool and a RealSense depth camera for washing windows. Near-term goal is a POC on the real arm: locate an unknown window with the depth camera (refined by touch), then wipe the glass in strokes with ~20 N of contact force.
+UFactory xArm7 with a 3D-printed squeegee tool and a RealSense depth camera for washing windows. Near-term goal is a POC on the real arm: locate an unknown window with the depth camera, then wipe the glass in strokes with ~20 N of contact force.
 
 Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR descriptions are in English. Documentation (READMEs, docs) and chat replies to the user are in Ukrainian.
 
@@ -11,10 +11,11 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 - `ros_ws/src/window_washer_msgs`: shared messages. `Window` (centre of the glass surface, x along the width, y up, z the glass normal towards the robot; width, height) is the interface between perception and everything else, on `/window` (transient local). In simulation it comes from the scene's ground truth (`config/window_sim.yaml`, written by `generate.py`); on the real arm, from perception.
 - `ros_ws/src/window_washer`: nodes and libraries (ament_python). Modules that do not import `rclpy` (e.g. `window.py`) are tested by the root `pytest`, ROS parts by `colcon test` (`test/`).
 - POC interfaces (keep them stable, change them only in their own PR):
-  - `window.py` `Window` = the surface to wipe, `kind` `"window"` or `"board"` (whiteboard). `wipe_plan.py` = `WipePlan` / `LanePath`, the timed joint paths passed from the planner to the safety checks and the executor. `topics.py` = all topic, service and action names. `config/poc.yaml` = all run parameters (one file for every node, defaults are a dry run off the surface).
-  - Perception publishes `/window_raw`; `window_gate` checks and filters it into `/window`; everything else reads only `/window`. Without perception, `window_source` (simulation) or manual entry publish `/window`.
+  - `window.py` `Window` = the surface to wipe, `kind` `"window"` or `"board"` (whiteboard). `wipe_plan.py` = `WipePlan` / `LanePath`, the timed joint paths passed from the planner to the safety checks and the executor. `topics.py` = all topic, service and action names, the run states and what a stop means. `config/poc.yaml` = all run parameters (one file for every node, defaults are a dry run off the surface).
+  - Perception publishes `/window_raw`; `window_gate` checks and filters it into `/window`; everything else reads only `/window`. Without perception, `window_source` (simulation) or `window_manual` (typed in by the operator) publish `/window`. Exactly one of them runs.
   - The arm is always driven through `/xarm7_traj_controller/follow_joint_trajectory` + `/joint_states`: fake hardware, the MuJoCo arm and the real arm are interchangeable.
-  - A run is recorded as one npz: `t` (n,), `q` `qd` `tau` (n, 7), `tcp_pos` (n, 3), `tcp_rot` (n, 3, 3) in link_base, `force_est`, `force_true` (n,) with NaN where unknown.
+  - Before planning, MoveIt's scene must contain the objects of the current window: nothing is planned or validated against an empty or old scene.
+  - A run is recorded as one npz: `t` (n,) [s] from the start, `lane` (n,) int (-1 outside the lanes), `q` `qd` `tau` (n, 7), `tcp_pos` (n, 3), `tcp_rot` (n, 3, 3) in link_base, `force_est`, `force_true` (n,) with NaN where unknown.
 - `sim/xarm7_window_head/scripts/viz.py`: offscreen MuJoCo pictures with overlays (frames, lines, points) for PR images and system tests.
 - `docker/`: ROS 2 Jazzy + MoveIt 2 (with `moveit_py`) + xarm_ros2 (`jazzy` branch) + `realsense2_camera`.
 - `tests/`: pytest. `.github/workflows/ci.yml`: lint + tests, and the ROS image + `colcon build/test`.
@@ -39,9 +40,10 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 - Payload and TCP in the controller must match `TOOL`; the current-based force estimate and collision detection depend on them.
 
 ## Technical decisions
-- No F/T sensor, and motor currents cannot measure the contact force precisely (error of a few N). So contact pressure comes from position control against a well-known glass plane plus blade compliance; the current-based estimate is only for touch detection and overload stops.
+- No F/T sensor, and motor currents cannot measure the contact force precisely (error of a few N). So contact pressure comes from position control against the glass plane plus blade compliance, and the blade compliance must absorb the error of the camera's plane estimate. The controller's collision detection is the overload stop. The current-based contact force estimate is computed and logged during wiping as a monitor only: for now it changes nothing in the motion, so checks can be built on it later.
 - Depth camera: RealSense (assumed D435i until confirmed), parameters in `CAMERA` in `generate.py`; `CAMERA["link"]` is the arm link it is bolted to: `link7`, on a bracket on the flange (~92 mm off the axis, looking along it), so it turns with the tool and counts in the payload. Used to find the window: frame, sill, wall, the glass plane.
-- Depth cameras do not see clear glass (IR passes through or reflects). The glass plane comes from the opaque frame around it and is refined by touching the glass, not from depth points on the glass itself.
+- Depth cameras do not see clear glass (IR passes through or reflects). The glass plane comes from the opaque frame around it, not from depth points on the glass itself.
+- No touch refinement of the glass plane: contact detection from motor currents is too imprecise to rely on, so the plane comes from the camera only.
 - The real arm is driven by ROS 2 Jazzy + MoveIt via xarm_ros2 (Jazzy chosen over Humble for `moveit_py` and the newer MoveIt Servo). The tool is attached with `add_other_geometry` (mesh + TCP from `config/tool.yaml`), not with a custom MoveIt config.
 - Tool stack: flange → `adapter.stl` (120 mm printed adapter, coaxial) → holder `tool.stl` on its far face → clamp → blade.
 - Blade: the 25 cm channel + rubber of a household squeegee in the clamp. TCP (`tool_tcp`) is the centre of the rubber edge, ~0.43 m from the flange, tilted 35° from the flange axis.
