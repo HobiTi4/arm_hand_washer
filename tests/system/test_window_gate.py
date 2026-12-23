@@ -14,12 +14,10 @@ POC_YAML = Path(__file__).resolve().parents[2] / "ros_ws/src/window_washer/confi
 
 
 class Perception:
-    """A camera that moves in front of the window and reports it in its own frame, as perception will."""
+    """Runs window_gate and sends it results on /window_raw; `got` are the windows on /window."""
 
     def __init__(self, rclpy):
         from rclpy.executors import SingleThreadedExecutor
-        from rclpy.qos import qos_profile_sensor_data
-        from tf2_ros import TransformBroadcaster
         from window_washer.topics import WINDOW_RAW_TOPIC
         from window_washer.window import Window
         from window_washer.window_gate import WindowGate
@@ -29,15 +27,13 @@ class Perception:
         self.truth = Window.from_yaml(WINDOW_SIM)
         self.gate = WindowGate()
         self.node = rclpy.create_node("perception")
-        self.raw = self.node.create_publisher(WindowMsg, WINDOW_RAW_TOPIC, qos_profile_sensor_data)
-        self.tf = TransformBroadcaster(self.node)
+        self.raw = self.node.create_publisher(WindowMsg, WINDOW_RAW_TOPIC, 10)
         self.got = []
         self.node.create_subscription(WindowMsg, WINDOW_TOPIC, lambda m: self.got.append(from_msg(m)), WINDOW_QOS)
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.gate)
         self.executor.add_node(self.node)
         self.rng = np.random.default_rng(0)
-        self.k = 0
         self.spin(1.0)                                              # discovery
 
     def spin(self, seconds):
@@ -45,29 +41,11 @@ class Perception:
         while time.monotonic() < end:
             self.executor.spin_once(timeout_sec=0.01)
 
-    def see(self, window, with_tf=True):
-        """One result: `window` (in link_base) with noise, in the frame of the camera at this moment; its transform is
-        sent after the result."""
-        from geometry_msgs.msg import TransformStamped
-        from window_washer.window import quat_xyzw_from_matrix
-        from window_washer.window_error import axis_angle_matrix
-        from window_washer.window_filter import transform_window
+    def see(self, window):
+        """One result: `window` with noise."""
         from window_washer.window_msg import to_msg
-        self.k += 1
-        t = np.array([0.2, 0.3 * np.sin(self.k / 5), 0.5])
-        R = axis_angle_matrix([0.3, 1, 0.2], 1.5 + 0.3 * np.cos(self.k / 7))
         noise = window.rotation @ self.rng.normal(0, [0.004, 0.004, 0.001])
-        seen = transform_window(replace(window, position=window.position + noise), R.T, -R.T @ t, "camera")
-        stamp = self.node.get_clock().now().to_msg()
-        self.raw.publish(to_msg(seen, stamp))
-        self.spin(0.01)
-        if with_tf:
-            msg = TransformStamped(child_frame_id="camera")
-            msg.header.frame_id, msg.header.stamp = "link_base", stamp
-            tr, q = msg.transform, quat_xyzw_from_matrix(R)
-            tr.translation.x, tr.translation.y, tr.translation.z = t
-            tr.rotation.x, tr.rotation.y, tr.rotation.z, tr.rotation.w = q
-            self.tf.sendTransform(msg)
+        self.raw.publish(to_msg(replace(window, position=window.position + noise), self.node.get_clock().now().to_msg()))
         self.spin(0.02)
 
     def close(self):
@@ -91,7 +69,7 @@ def assert_window(got, truth):
 
 def test_gate_publishes_once_until_a_new_search(perception):
     from std_srvs.srv import Trigger
-    from window_washer.topics import WINDOW_SEARCH_SERVICE
+    from window_washer.topics import NEW_SEARCH_SERVICE
     p, truth = perception, perception.truth
     upside_down = replace(truth, rotation=truth.rotation * [-1, -1, 1])
     for k in range(50):
@@ -106,7 +84,7 @@ def test_gate_publishes_once_until_a_new_search(perception):
         p.see(moved)
     assert len(p.got) == 1, "/window changed without a new search"
 
-    client = p.node.create_client(Trigger, WINDOW_SEARCH_SERVICE)
+    client = p.node.create_client(Trigger, NEW_SEARCH_SERVICE)
     assert client.wait_for_service(5.0)
     future = client.call_async(Trigger.Request())
     p.spin(0.3)
@@ -119,23 +97,22 @@ def test_gate_publishes_once_until_a_new_search(perception):
     assert_window(p.got[1], moved)
 
 
-def test_gate_ignores_results_it_cannot_place(perception):
-    """No transform at the time stamp (the latest one would put the window somewhere else), no stamp, no rotation."""
+def test_gate_rejects_impossible_results(perception):
+    """Another frame, NaN, no rotation, a size of 0: counted as rejected, the node keeps running."""
     from window_washer.window_msg import to_msg
     p = perception
-    p.see(p.truth)
-    for _ in range(35):
-        p.see(p.truth, with_tf=False)
-    unstamped = to_msg(replace(p.truth, frame_id="camera"))
-    no_rotation = to_msg(p.truth)
-    no_rotation.pose.orientation.w = no_rotation.pose.orientation.x = 0.0
-    for msg in (unstamped, no_rotation):
+    bad = [to_msg(p.truth) for _ in range(4)]
+    bad[0].header.frame_id = "camera_link"
+    bad[1].pose.position.x = float("nan")
+    q = bad[2].pose.orientation
+    q.x = q.y = q.z = q.w = 0.0
+    bad[3].width = 0.0
+    for msg in bad:
         p.raw.publish(msg)
         p.spin(0.05)
-    p.spin(1.0)
-    assert p.got == []
-    assert p.gate.rejected == 37
-    assert len(p.gate.filter.results) == 1
+    assert p.gate.rejected == 4 and len(p.gate.filter.results) == 0
+    p.see(p.truth)
+    assert len(p.gate.filter.results) == 1 and p.got == []
 
 
 def test_gate_does_not_compete_with_another_window_publisher(perception):

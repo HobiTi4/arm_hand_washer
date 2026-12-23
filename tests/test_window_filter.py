@@ -8,8 +8,7 @@ import yaml
 from simlib import WINDOW_SIM
 from window_washer.window import Window
 from window_washer.window_error import apply_error, axis_angle_matrix
-from window_washer.window_filter import (WindowFilter, WindowLimits, check_window, describe, transform_window,
-                                         window_from_measurements)
+from window_washer.window_filter import WindowFilter, WindowLimits, check_window, describe, window_from_measurements
 
 POC_YAML = Path(__file__).resolve().parents[1] / "ros_ws/src/window_washer/config/poc.yaml"
 LIMITS = WindowLimits()
@@ -69,13 +68,7 @@ def test_real_windows_are_plausible():
 
 @pytest.mark.parametrize("bad, reason", [
     (replace(TRUTH, kind="door"), "kind"),
-    (replace(TRUTH, position=np.array([0.75, np.nan, 0.45])), "finite"),
-    (replace(TRUTH, rotation=np.full((3, 3), np.nan)), "finite"),
-    (replace(TRUTH, width=np.inf), "finite"),
-    (replace(TRUTH, rotation=1.1 * TRUTH.rotation), "rotation"),
-    (replace(TRUTH, rotation=TRUTH.rotation * [-1, 1, 1]), "rotation"),            # left-handed
     (replace(TRUTH, width=0.1), "width"),
-    (replace(TRUTH, height=-1.0), "height"),
     (replace(TRUTH, height=3.0), "height"),
     (replace(TRUTH, position=np.array([75.0, 0, 0.45])), "distance"),              # centimetres
     (replace(TRUTH, position=np.array([0.2, 0, 0.1])), "distance"),
@@ -87,14 +80,6 @@ def test_real_windows_are_plausible():
 ])
 def test_implausible_windows_are_rejected_with_a_reason(bad, reason):
     assert reason in check_window(bad, LIMITS)
-
-
-def test_transform_window():
-    R, t = axis_angle_matrix([1, 2, 3], 0.7), np.array([0.1, -0.2, 0.5])
-    in_camera = replace(TRUTH, position=R.T @ (TRUTH.position - t), rotation=R.T @ TRUTH.rotation, frame_id="camera")
-    back = transform_window(in_camera, R, t)
-    assert np.allclose(back.position, TRUTH.position) and np.allclose(back.rotation, TRUTH.rotation)
-    assert back.frame_id == "link_base"
 
 
 # --- agreement of many results

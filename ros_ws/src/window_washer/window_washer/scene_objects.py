@@ -8,6 +8,10 @@ from dataclasses import dataclass
 import numpy as np
 import yaml
 
+# How deep the tool may go behind the glass surface [m]: the 5 mm press plus a margin. The tool is allowed to touch
+# window_glass, window_glass_limit stops it from going any deeper.
+PRESS_LIMIT = 0.010
+
 
 @dataclass(frozen=True)
 class Box:
@@ -31,8 +35,9 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
     Box axes are the window's (x along the width, y up, z the normal towards the robot). The frame bars surround the
     glass, `frame_width` wide and `frame_depth` deep, sticking out `frame_lip` from the glass plane towards the robot.
     The sill lies under the bottom bar, its back face flush with the frame's back, `sill_overhang` past the frame on
-    each side. The glass is `glass_thickness` behind its surface (no glass box if 0). Bars at +-u are named after the
-    sign of u (window x), since left and right depend on the side one looks from.
+    each side. The glass is `glass_thickness` behind its surface (no glass boxes if 0); window_glass_limit is the same box
+    PRESS_LIMIT further back. Bars at +-u are named after the sign of u (window x), since left and right depend on the
+    side one looks from.
     """
     w, h, fw = window.width / 2, window.height / 2, frame_width
     zf = frame_lip - frame_depth / 2                       # centre of the frame bars along the normal
@@ -45,7 +50,8 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
          (2 * (w + fw + sill_overhang), sill_thickness, sill_depth)),
     ]
     if glass_thickness > 0:
-        local.append(("window_glass", (0, 0, -glass_thickness / 2), (2 * w, 2 * h, glass_thickness)))
+        for name, z in ("window_glass", 0.0), ("window_glass_limit", -PRESS_LIMIT):          # z of the front face
+            local.append((name, (0, 0, z - glass_thickness / 2), (2 * w, 2 * h, glass_thickness)))
     R = window.rotation
     return [Box(name, np.array(size, float), window.to_frame(c[0], c[1]) + c[2] * window.normal, R.copy(),
                 window.frame_id) for name, c, size in local]

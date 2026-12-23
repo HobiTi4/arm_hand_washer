@@ -1,29 +1,24 @@
 """window_gate: turns the many noisy results of perception (/window_raw) into one trusted /window.
 
-Every result is transformed to link_base with the TF at its time stamp and checked for plausibility; when enough recent
-results agree, their average is published on /window, once. Later results never change it: the window must not move during
-a run. The service /window_gate/search starts a new search; until it succeeds /window keeps the old window, so whoever
-waits for the new one compares header.stamp (= the time of publication).
+Implausible results are rejected with a reason in the log; when enough recent results agree, their average is published on
+/window, once. Later results never change it: the window must not move during a run. The service NEW_SEARCH_SERVICE starts
+a new search; until it succeeds /window keeps the old window, so whoever waits for the new one compares header.stamp (= the
+time of publication).
 """
 import time
-from collections import deque
 from dataclasses import fields
 
-import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.topics import WINDOW_RAW_TOPIC, WINDOW_SEARCH_SERVICE
-from window_washer.window import matrix_from_quat_xyzw
-from window_washer.window_filter import BASE_FRAME, WindowFilter, WindowLimits, check_window, describe, transform_window
+from window_washer.topics import NEW_SEARCH_SERVICE, WINDOW_RAW_TOPIC
+from window_washer.window_filter import BASE_FRAME, WindowFilter, WindowLimits, check_window, describe
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg, to_msg
 
-TF_WAIT = 0.5           # [s] the transform of a result may arrive this much later than the result
 SILENCE = 5.0           # [s] without any result before the log says so
 
 
@@ -53,72 +48,47 @@ class WindowGate(Node):
     def __init__(self):
         super().__init__("window_gate")
         self.limits = window_limits(self)
-        self.tf = Buffer()
-        self.tf_listener = TransformListener(self.tf, self)
         self.pub = None                                 # created with the first window, see other_window_sources
-        self.pending = deque(maxlen=50)                 # (arrival time, message), waiting for their transform
         self.start_search()
         self.create_subscription(WindowMsg, WINDOW_RAW_TOPIC, self.on_raw, qos_profile_sensor_data)
-        self.create_service(Trigger, WINDOW_SEARCH_SERVICE, self.on_search)
-        self.create_timer(0.05, self.process)
+        self.create_service(Trigger, NEW_SEARCH_SERVICE, self.on_new_search)
+        self.create_timer(SILENCE, self.report_silence)
 
     def start_search(self):
         self.filter = WindowFilter(self.limits)         # None: the window is found, results are ignored
-        self.pending.clear()
         self.rejected, self.last_raw = 0, time.monotonic()
-        self.get_logger().info(f"searching: {self.limits.results} results on {WINDOW_RAW_TOPIC} are needed")
+        self.get_logger().info(f"searching: at least {self.limits.results} results on {WINDOW_RAW_TOPIC} are needed")
 
-    def on_search(self, _request, response):
+    def on_new_search(self, _request, response):
         self.start_search()
         response.success = True
         response.message = f"searching; {WINDOW_TOPIC} keeps the previous window until a new one is found"
         return response
 
-    def on_raw(self, msg):
-        if self.filter is not None:
-            self.last_raw = time.monotonic()
-            self.pending.append((self.last_raw, msg))
-
-    def process(self):
-        """Handle the waiting results in order; stop at one whose transform may still come."""
-        while self.filter is not None and self.pending:
-            arrival, msg = self.pending[0]
-            try:
-                window, reason = self.to_base(msg), None
-            except TransformException as e:
-                if time.monotonic() - arrival < TF_WAIT:
-                    return
-                window, reason = None, f"no transform to {BASE_FRAME} at its time stamp: {e}"
-            except ValueError as e:
-                window, reason = None, str(e)
-            self.pending.popleft()
-            reason = reason or check_window(window, self.limits)
-            if reason:
-                self.rejected += 1
-                self.get_logger().warn(f"result rejected ({self.rejected} so far): {reason}", throttle_duration_sec=1.0)
-                continue
-            found = self.filter.add(window, arrival)
-            if found is not None:
-                self.publish(found)
-            else:
-                self.get_logger().info(f"no window yet: {self.filter.status}", throttle_duration_sec=2.0)
+    def report_silence(self):
         if self.filter is not None and time.monotonic() - self.last_raw > SILENCE:
-            self.get_logger().warn(f"nothing arrives on {WINDOW_RAW_TOPIC}: is perception running?",
-                                   throttle_duration_sec=SILENCE)
+            self.get_logger().warn(f"nothing arrives on {WINDOW_RAW_TOPIC}: does perception see all four edges?")
 
-    def to_base(self, msg):
-        """The message as a Window in link_base. ValueError: the message is unusable; TransformException: no TF (yet)."""
-        o, frame = msg.pose.orientation, msg.header.frame_id
-        if not abs(np.linalg.norm([o.x, o.y, o.z, o.w]) - 1) < 0.01:          # also true for NaN
-            raise ValueError("the orientation is not a unit quaternion")
-        window = from_msg(msg)
-        if frame == BASE_FRAME:
-            return window
-        if not frame or (msg.header.stamp.sec == 0 and msg.header.stamp.nanosec == 0):
-            raise ValueError("no frame or no time stamp in the header")      # TF would take stamp 0 as "the latest"
-        t = self.tf.lookup_transform(BASE_FRAME, frame, rclpy.time.Time.from_msg(msg.header.stamp)).transform
-        q, p = t.rotation, t.translation
-        return transform_window(window, matrix_from_quat_xyzw([q.x, q.y, q.z, q.w]), np.array([p.x, p.y, p.z]))
+    def on_raw(self, msg):
+        if self.filter is None:
+            return
+        self.last_raw = time.monotonic()
+        try:
+            if msg.header.frame_id != BASE_FRAME:
+                raise ValueError(f"frame_id '{msg.header.frame_id}', must be '{BASE_FRAME}'")
+            window = from_msg(msg)                      # raises ValueError for impossible data
+            reason = check_window(window, self.limits)
+            if reason:
+                raise ValueError(reason)
+        except ValueError as e:
+            self.rejected += 1
+            self.get_logger().warn(f"result rejected ({self.rejected} so far): {e}", throttle_duration_sec=1.0)
+            return
+        found = self.filter.add(window, self.last_raw)
+        if found is not None:
+            self.publish(found)
+        else:
+            self.get_logger().info(f"no window yet: {self.filter.status}", throttle_duration_sec=2.0)
 
     def publish(self, window):
         others = other_window_sources(self)

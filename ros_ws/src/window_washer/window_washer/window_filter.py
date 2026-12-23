@@ -48,11 +48,7 @@ def check_window(window, limits):
     """Why `window` (in link_base) cannot be a surface in front of the arm, or None if it is plausible."""
     if window.kind not in KINDS:
         return f"unknown kind '{window.kind}', must be one of {', '.join(KINDS)}"
-    p, R = np.asarray(window.position, float), np.asarray(window.rotation, float)
-    if not (np.isfinite(p).all() and np.isfinite(R).all() and np.isfinite([window.width, window.height]).all()):
-        return "position, rotation or size is not finite"
-    if np.abs(R.T @ R - np.eye(3)).max() > 1e-3 or np.linalg.det(R) < 0:
-        return "the orientation is not a proper rotation"
+    p, R = window.position, window.rotation                    # finite and a rotation: Window refuses anything else
     for name, size in (("width", window.width), ("height", window.height)):
         if not limits.min_size <= size <= limits.max_size:
             return f"{name} {size:.3f} m is outside {limits.min_size}..{limits.max_size} m"
@@ -66,12 +62,6 @@ def check_window(window, limits):
     if not limits.min_distance <= distance <= limits.max_distance:
         return f"distance {distance:.3f} m is outside {limits.min_distance}..{limits.max_distance} m"
     return None
-
-
-def transform_window(window, rotation, translation, frame_id=BASE_FRAME):
-    """`window` expressed in `frame_id`; rotation, translation: the pose of window.frame_id in `frame_id`."""
-    return replace(window, position=rotation @ window.position + translation, rotation=rotation @ window.rotation,
-                   frame_id=frame_id)
 
 
 class WindowFilter:
