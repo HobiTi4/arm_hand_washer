@@ -6,10 +6,20 @@ tau_ext = J^T w   ->   w = (J J^T + l^2 I)^-1 J tau_ext   damped least squares
 The returned wrench [fx fy fz mx my mz] is what the tool applies to the environment, at the TCP, in the TCP frame:
 fz is the normal force pressing the blade into the glass (TCP z points into the glass).
 Torque units N*m, forces N. ArmModel computes J and tau_model with the MuJoCo model of the arm + tool.
+torque_offset is what tau_measured - tau_model shows with the blade in the air: subtract it from tau_measured.
 """
 import numpy as np
 
 JOINTS = [f"joint{i}" for i in range(1, 8)]
+STILL = 2e-3                # [rad] a joint that moves less than this during the zeroing stands still
+MIN_SAMPLES = 20            # joint states needed for zeroing
+# Largest torque offset, relative to the torques that hold the arm itself. Readings that are no joint torques give about 1 or
+# more: all zero 1, wrong sign 2, motor currents [A] ~1. 0.7 leaves room for friction and a wrong payload.
+MAX_OFFSET = 0.7
+
+
+class TorqueMismatch(ValueError):
+    """The measured efforts do not look like the joint torques of this arm: no force can be estimated from them."""
 
 
 def external_wrench(J, tau_ext, damping=1e-3):
@@ -21,6 +31,26 @@ def external_wrench(J, tau_ext, damping=1e-3):
 def normal_force(wrench):
     """Force pressing the blade into the glass [N]: the TCP z component of the tool -> environment wrench."""
     return float(wrench[2])
+
+
+def torque_offset(model, q, tau):
+    """Mean of tau - tau_model (7,) over the samples q, tau (n, 7) of an arm that stands still with the blade in the air.
+
+    A constant error of the joint torques (friction, current offset) is gone in every later pose; the part that comes from a
+    wrong payload changes with the pose, so take the offset close to where the force is needed (approach pose of a lane).
+    ValueError: too few samples or the arm moves, try again. TorqueMismatch: the efforts are no torques of this arm.
+    """
+    q, tau = np.reshape(q, (-1, 7)), np.reshape(tau, (-1, 7))
+    if len(q) < MIN_SAMPLES:
+        raise ValueError(f"only {len(q)} joint states with efforts, {MIN_SAMPLES} needed")
+    if np.ptp(q, axis=0).max() > STILL:
+        raise ValueError(f"the arm is moving ({np.ptp(q, axis=0).max():.3f} rad)")
+    tau_model, _ = model.evaluate(q.mean(axis=0))
+    offset = tau.mean(axis=0) - tau_model
+    if np.linalg.norm(offset) > MAX_OFFSET * np.linalg.norm(tau_model):
+        raise TorqueMismatch(f"measured torques {tau.mean(axis=0).round(1).tolist()} N*m do not fit the model "
+                             f"{tau_model.round(1).tolist()} N*m: wrong unit, sign or payload, or the blade is pressed")
+    return offset
 
 
 class ArmModel:
