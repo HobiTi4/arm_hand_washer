@@ -1,7 +1,7 @@
 {
   "permissions": {
     "allow": [
-      "Read(//home/masar/.claude/**)",
+      "Read(//home/logi/.claude/**)",
       "WebSearch",
       "Skill(update-config)",
       "Bash(.venv/bin/python *)",
@@ -23,16 +23,23 @@
       "Bash(docker rmi *)",
       "Bash(docker image *)",
       "Bash(docker system df)",
-      "Bash(wsl.exe -l -v)"
+      "Bash(wsl.exe -l -v)",
+      "Bash",
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(docker exec *)",
+      "Bash(docker ps *)",
+      "Bash(docker ps)",
+      "Bash(docker inspect *)",
+      "Bash(docker logs *)",
+      "Bash(docker cp *)",
+      "Bash(docker compose *)"
     ],
     "ask": [
-      "Bash(git push *)",
-      "Bash(git commit *)",
       "Bash(git reset *)",
       "Bash(git checkout -- *)",
       "Bash(git clean *)",
       "Bash(.venv/bin/pip install *)",
-      "Bash(docker compose -f docker/compose.yaml run *)",
       "Bash(*realmove*)",
       "Bash(*robot_ip*)",
       "Bash(*XArmAPI*)",
@@ -47,6 +54,7 @@
       "Bash(git push --force-with-lease *)",
       "Edit(sim/xarm7_window_head/mjcf/**)",
       "Edit(sim/xarm7_window_head/urdf/**)"
-    ]
+    ],
+    "blockWritesOutsideWorkingDirectories": true
   }
 }

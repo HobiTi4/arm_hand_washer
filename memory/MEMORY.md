@@ -1,4 +1,9 @@
 - [Language split](pr-descriptions-english.md) — comments/CLAUDE.md/commits/PRs English; READMEs and chat Ukrainian
 - [Infra, not architecture](infra-not-architecture.md) — for setup tasks build tooling only, no node stubs/contracts/process docs
 - [Claude settings stay personal](claude-settings-personal.md) — only global + settings.local.json; never commit .claude/settings.json
+- [Project-only permissions](permissions-project-only.md) — all inside arm_hand_washer allowed, nothing outside; no $PWD in commands
+- [Autonomy inside project](autonomy-inside-project.md) — no prompts for project/container work; ask only if it touches outside the project
+- [Global rules are another project's](global-rules-other-project.md) — ignore the work project PR/Jira/Coda/Webots//simplify/pre-commit rules here; general principles still apply
+- [Push allowed](push-allowed.md) — commit/push to our repo without asking; literal refspecs only
+- [gh account](gh-account-hobiti4.md) — gh active = work account; use per-command GH_TOKEN for HobiTi4 PRs
 - [claude-sync branch](session-sync-branch.md) — orphan branch syncing local rules + memory between laptops; no transcripts
