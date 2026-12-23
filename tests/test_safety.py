@@ -165,7 +165,7 @@ class Run:
     def step(self, q=None, force=None, qd=None, stamp=None):
         self.now += self.dt
         if q is not None:
-            self.dog.on_joints(self.now if stamp is None else stamp, q, qd)
+            self.dog.on_joints(self.now, self.now if stamp is None else stamp, q, qd)
         if force is not None:
             self.dog.on_force(self.now, force)
         if self.now >= self.next_tick:
@@ -173,11 +173,12 @@ class Run:
             self.next_tick = self.now + safety.TICK
         return self.alarm
 
-    def follow(self, t, q, force=lambda s: 0.0, speed=1.0, noise=None):
-        """The joint path t, q as the arm would report it, until its end or an alarm."""
+    def follow(self, t, q, force=lambda s: 0.0, speed=1.0, noise=None, clock=lambda s: 0.0):
+        """The joint path t, q as the arm would report it, until its end or an alarm. clock(s): how far the clock of the
+        time stamps is off at second s of the path."""
         for s in np.arange(0, t[-1] / speed, self.dt) * speed:
             x = np.array([np.interp(s, t, qj) for qj in q.T])
-            if self.step(x if noise is None else x + noise.normal(0, 1e-4, 7), force(s)):
+            if self.step(x if noise is None else x + noise.normal(0, 1e-4, 7), force(s), stamp=self.now + self.dt + clock(s)):
                 break
         return self.alarm
 
@@ -312,6 +313,48 @@ def test_speed_alarm(plan):
     assert Run().follow(lane.t, lane.q, speed=1.2) is None                   # 48 mm/s
     assert "limit 0.05 m/s" in Run().follow(lane.t, lane.q, speed=1.4)
     assert "limit 0.05 m/s" in Run("TRANSFER").follow(*legs(plan, 0)[0], speed=1.4)
+
+
+def middle(plan):
+    """0.6 s in the middle of a lane, at the full 40 mm/s."""
+    lane = plan.lanes[0]
+    t = np.linspace(0, 0.6, 61)
+    return t, np.column_stack([np.interp(lane.t[-1] / 2 + t, lane.t, x) for x in lane.q.T])
+
+
+CLOCKS = {"right": lambda s: 0.0, "+3.2 s": lambda s: 3.2 * (s > 0.3), "-0.5 s": lambda s: -0.5 * (s > 0.3), "-0.05 s": lambda s: -0.05 * (s > 0.3),
+          "one stamp +3.2 s": lambda s: 3.2 * (0.295 < s < 0.305), "one stamp -0.5 s": lambda s: -0.5 * (0.295 < s < 0.305)}
+
+
+@pytest.mark.parametrize("clock", CLOCKS)
+def test_a_step_of_the_clock_changes_nothing(plan, clock):
+    """The wall clock, and with it the time stamps, may jump by seconds (WSL sets it every 30 s)."""
+    t, q = middle(plan)
+    run = Run()
+    assert run.follow(t, q, clock=CLOCKS[clock]) is None                     # no false alarm, neither for speed ...
+    offset = CLOCKS[clock](t[-1])
+    for _ in range(100):                                                     # ... nor for silence
+        assert run.step(q[-1], stamp=run.now + run.dt + offset) is None
+    # an overspeed that begins together with the step is seen as early as without it
+    seen = {}
+    for name in ("right", clock):
+        run = Run()
+        run.follow(np.r_[t[:31], t[30] + (t[31:] - t[30]) / 1.75], q, clock=CLOCKS[name])          # 70 mm/s from 0.3 s on
+        assert "TCP at" in run.alarm
+        seen[name] = run.now - 100.3
+    assert seen[clock] <= seen["right"] + 0.021 and seen["right"] < 0.1
+
+
+def test_late_joint_states_are_no_overspeed(plan):
+    """On a busy computer the messages arrive up to 40 ms late, some in bursts; their stamps are right."""
+    lane, rng = plan.lanes[0], np.random.default_rng(0)
+    dog, now = Watchdog(LIMITS, KIN), 0.0
+    dog.on_window(WINDOW)
+    dog.on_state("TRANSFER")
+    for s in np.arange(0, lane.t[-1], 0.01):
+        now = max(now, 100 + s + rng.choice([0.0, 0.002, 0.04], p=[0.6, 0.3, 0.1]))
+        dog.on_joints(now, 100 + s, np.array([np.interp(s, lane.t, x) for x in lane.q.T]))
+        assert dog.alarm is None
 
 
 def test_depth_alarm():

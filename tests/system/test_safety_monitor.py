@@ -22,6 +22,7 @@ def arm(ros):
     from dataclasses import replace
 
     from geometry_msgs.msg import WrenchStamped
+    from rclpy.duration import Duration
     from sensor_msgs.msg import JointState
     from std_msgs.msg import String
     from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, to_msg
@@ -58,14 +59,15 @@ def arm(ros):
         def window(self, closer):
             self.windows.publish(to_msg(replace(WINDOW, position=WINDOW.position - [closer, 0, 0])))
 
-        def follow(self, lane, seconds, begin=0.0, speed=1.0, force=0.0, until_stop=False, rate=100.0):
-            """Publishes the lane from second `begin` on, as joint states and forces. Returns the time of the start."""
+        def follow(self, lane, seconds, begin=0.0, speed=1.0, force=0.0, until_stop=False, rate=100.0, clock=lambda s: 0.0):
+            """Publishes the lane from second `begin` on, as joint states and forces. clock(s): error of the clock of the
+            time stamps at second s of the lane. Returns the time of the start."""
             t0 = time.monotonic()
             for k in range(int(seconds * rate)):
                 self.spin(max(t0 + k / rate - time.monotonic(), 0))
                 s = begin + speed * (time.monotonic() - t0)
                 msg = JointState(name=JOINTS, position=[float(np.interp(s, lane.t, x)) for x in lane.q.T])
-                msg.header.stamp = self.node.get_clock().now().to_msg()
+                msg.header.stamp = (self.node.get_clock().now() + Duration(seconds=clock(s))).to_msg()
                 self.joints.publish(msg)
                 if force is not None:
                     wrench = WrenchStamped()
@@ -108,7 +110,8 @@ def test_clean_run_then_every_fault(arm):
         return arm.stops[0][0] - t0
 
     arm.state("LANE: 0")
-    arm.follow(lane, float(lane.t[-1]), force=20.0)
+    # the clock of the time stamps is set twice: by +3.2 s, then by -0.5 s
+    arm.follow(lane, float(lane.t[-1]), force=20.0, clock=lambda s: 3.2 * (s > 5) - 0.5 * (s > 9))
     assert arm.stops == [], "false alarm in a clean lane"
     arm.state("DONE")
     arm.spin(0.2)

@@ -35,6 +35,7 @@ DISTANCE_RANGE = (0.3, 1.3)   # [m] from the arm base axis to the surface, along
 MAX_TILT = math.radians(30)   # of the normal from horizontal
 # --- watchdog
 SPEED_WINDOW = 0.1            # [s] the measured speed is the mean over this time
+CLOCK_STEP = 0.1              # [s] time stamps and reception differ by more: the clock of the stamps was set, ignore them
 # The force that counts is the median over this time. A velocity step (a cancel, a path without velocities) makes the
 # ESTIMATE jump by up to 350 N for 1-3 ms, i.e. one sample: the median drops it, a low-pass would let it trip the limit.
 FORCE_FILTER = 0.1            # [s] ...
@@ -266,8 +267,10 @@ class Watchdog:
     """Watches the arm while it may move (topics.MOVING_STATES).
 
     `alarm` is None or the reason to stop: the first one, kept until the run leaves the moving states. It does not go
-    away with its cause: an arm that slowed down because it was stopped has not become safe. `now` is the time of the
-    call [s, monotonic].
+    away with its cause: an arm that slowed down because it was stopped has not become safe.
+
+    `now` is time.monotonic() when the message was received. Every time is measured with it: the wall clock, and with it
+    the time stamps of the messages, may be set by seconds during a run (WSL does so every 30 s).
     """
 
     def __init__(self, limits, kin):
@@ -287,9 +290,9 @@ class Watchdog:
         self.window = self.latest_window   # the arm is watched against the surface the run started with
         self.force = 0.0                   # filtered estimate [N]
         self._forces = deque()             # (time, estimate) the median is taken of
-        self._q = None
+        self._q = self._stamp = None       # of the last joint states
         self._silent_ticks = 0
-        self._track = deque()              # (stamp, TCP position) of the last SPEED_WINDOW
+        self._track = deque()              # (now, stamp, TCP position) of the last SPEED_WINDOW
 
     def raise_alarm(self, reason):
         if self.active and self.alarm is None:
@@ -332,29 +335,31 @@ class Watchdog:
         if abs(self.force) > self.limits.max_contact_force:
             self.raise_alarm(f"contact force {self.force:.0f} N, limit {self.limits.max_contact_force:.0f} N")
 
-    def on_joints(self, stamp, q, qd=None):
-        """Measured joints (7,) with the time of the measurement [s]; qd: measured speeds, if known."""
+    def on_joints(self, now, stamp, q, qd=None):
+        """Measured joints (7,) with their time stamp [s] (None if they have none); qd: measured speeds, if known."""
         q, track = np.asarray(q, float), self._track
-        if not np.isfinite(q).all() or (track and stamp <= track[-1][0]):
+        if not np.isfinite(q).all() or (stamp is not None and stamp == self._stamp):
             return
         # When the real arm stops answering, xarm_ros2 repeats the last values with new time stamps: a speed, but
         # exactly the same position. That is as good as no joint states.
         if qd is not None and self._q is not None and np.array_equal(q, self._q) and np.abs(qd).max() > 0.02:
             return
-        self._q, self._silent_ticks = q, 0
+        self._q, self._stamp, self._silent_ticks = q, stamp, 0
         if not self.active:
             return
         tcp, blade, _ = self.kin.fk(q)
-        track.append((stamp, tcp))
-        while len(track) > 1 and stamp - track[1][0] >= SPEED_WINDOW - 1e-6:
+        track.append((now, now if stamp is None else stamp, tcp))
+        while len(track) > 1 and now - track[1][0] >= SPEED_WINDOW - 1e-6:
             track.popleft()
         if self.window is not None:
             depth, limit = blade_depth(self.window, tcp, blade), self.limits.max_press_depth + DEPTH_MARGIN
             if depth > limit:
                 self.raise_alarm(f"blade {1000 * depth:.1f} mm behind the surface, limit {1000 * limit:.1f} mm")
-        dt = stamp - track[0][0]
+        dt, dt_stamps = now - track[0][0], track[-1][1] - track[0][1]
         if dt >= SPEED_WINDOW - 1e-6:
-            speed = np.linalg.norm(tcp - track[0][1]) / dt
+            if abs(dt_stamps - dt) < CLOCK_STEP:
+                dt = max(dt, dt_stamps)                                # the older message may have been received late
+            speed = np.linalg.norm(tcp - track[0][2]) / dt
             if speed > self.limits.max_tcp_speed:
                 self.raise_alarm(f"TCP at {speed:.3f} m/s, limit {self.limits.max_tcp_speed} m/s")
 

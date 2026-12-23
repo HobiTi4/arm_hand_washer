@@ -20,6 +20,7 @@ from action_msgs.srv import CancelGoal
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import WrenchStamped
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -63,7 +64,8 @@ class SafetyMonitor(Node):
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS)
         self.create_subscription(JointState, JOINT_STATES_TOPIC, self.on_joint_states, 10)
         self.create_subscription(WrenchStamped, WRENCH_TOPIC, self.on_wrench, 10)
-        self.create_timer(TICK, self.on_tick)
+        # Only time.monotonic() and a steady timer in this node: the wall clock may be set by seconds at any moment
+        self.create_timer(TICK, self.on_tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f"{self.dog.limits}. This node does not replace the emergency stop.")
 
     def act(self):
@@ -120,7 +122,7 @@ class SafetyMonitor(Node):
         pick = [index[j] for j in JOINTS]
         stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
         velocity = [msg.velocity[i] for i in pick] if len(msg.velocity) == len(msg.name) else None
-        self.dog.on_joints(stamp or time.monotonic(), [msg.position[i] for i in pick], velocity)
+        self.dog.on_joints(time.monotonic(), stamp or None, [msg.position[i] for i in pick], velocity)
         self.act()
 
     def on_tick(self):

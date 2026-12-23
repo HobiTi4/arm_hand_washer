@@ -38,7 +38,7 @@ def wipe(lane, glass_closer=0.0, rate=100.0):
         if k % round(1 / rate / m.opt.timestep) == 0:
             torque = d.qfrc_actuator[:7] - KD * d.qvel[:7] + rng.normal(0, 0.01 * motor_limit)
             dog.on_force(d.time, estimate.wrench(d.qpos[:7], torque, d.qvel[:7])[2])
-            dog.on_joints(d.time, d.qpos[:7] + rng.normal(0, 1e-4, 7), d.qvel[:7].copy())
+            dog.on_joints(d.time, d.time, d.qpos[:7] + rng.normal(0, 1e-4, 7), d.qvel[:7].copy())
             forces.append(glass_normal_force(m, d))
         if k % round(TICK / m.opt.timestep) == 0:
             dog.on_tick()
