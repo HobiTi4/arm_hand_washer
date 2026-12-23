@@ -10,8 +10,10 @@ import rclpy
 from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import MultiThreadedExecutor
 from sensor_msgs.msg import JointState
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from window_washer.contact_force import JOINTS
 from window_washer.executor import ArmError, ArmExecutor
@@ -25,10 +27,11 @@ class FakeController:
     accepts, accept_delay, accepts_cancel, publishes, ends, closing = True, 0.0, True, True, "succeed", False
 
     def __init__(self, node):
-        self.goals, self.cancelled = 0, 0
+        self.goals, self.cancelled, self.trajectory = 0, 0, None
         group = ReentrantCallbackGroup()
         self.pub = node.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
-        node.create_timer(0.01, self.publish, callback_group=group)
+        # steady clock: a step of the wall clock (WSL) would stop the joint states for as long
+        node.create_timer(0.01, self.publish, callback_group=group, clock=Clock(clock_type=ClockType.STEADY_TIME))
         ActionServer(node, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, callback_group=group,
                      goal_callback=self.on_goal, cancel_callback=self.on_cancel)
 
@@ -36,9 +39,9 @@ class FakeController:
         if self.publishes:
             self.pub.publish(JointState(name=JOINTS, position=[0.0] * 7))
 
-    def on_goal(self, _):
+    def on_goal(self, goal):
         time.sleep(self.accept_delay)
-        self.goals += 1
+        self.goals, self.trajectory = self.goals + 1, goal.trajectory
         return GoalResponse.ACCEPT if self.accepts else GoalResponse.REJECT
 
     def on_cancel(self, _):
@@ -92,6 +95,10 @@ def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
     arm.run_lane(LANE)
     arm.run_lane(LANE)
     assert (controller.goals, controller.cancelled) == (2, 0)
+    points = controller.trajectory.points                  # the lane's points and times, plus the velocities
+    assert np.allclose([p.positions for p in points], LANE.q)
+    assert np.allclose([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points], LANE.t)
+    assert np.allclose([p.velocities for p in points], np.outer([0, 0.05, 0.05, 0.05, 0], np.ones(7)))
 
 
 def test_rejected_goal(rig):
@@ -158,6 +165,21 @@ def test_a_second_motion_is_refused_and_does_not_disturb_the_first(rig):
     threading.Timer(0.2, second).start()
     arm.run_lane(LANE)
     assert errors == ["refused: another motion is running"] and controller.cancelled == 0
+
+
+def test_stop_while_moveit_plans_a_transfer(rig, monkeypatch):
+    controller, arm = rig
+
+    def plan(*_):
+        arm.stop("operator")
+        return JointTrajectory(joint_names=JOINTS, points=[JointTrajectoryPoint(positions=[0.0] * 7)])
+    for name, result in (("_check_scene", None), ("_blade_gap", 1.0), ("is_valid", True)):
+        monkeypatch.setattr(arm, name, lambda *_, result=result: result)
+    monkeypatch.setattr(arm, "_plan_transfer", plan)
+    with pytest.raises(ArmError, match="operator"):
+        arm.move_to(np.full(7, 0.1))
+    time.sleep(0.2)
+    assert controller.goals == 0
 
 
 def test_no_transfer_without_a_window(rig):

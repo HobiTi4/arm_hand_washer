@@ -1,6 +1,6 @@
 """ArmExecutor on fake hardware with MoveIt, scene_objects and window_source: a plan of two lanes runs as commanded, the
-transfers stay off the glass, a stop ends any motion at once, a transfer never starts from the glass."""
-import re
+transfers stay off the glass and within the speed limit, a stop ends any motion at once, nothing is planned from the
+glass or in a scene that is not the current window."""
 import subprocess
 import threading
 import time
@@ -11,12 +11,15 @@ import simlib
 from helpers import start, stop
 from lanes import make_lane
 from window_washer.contact_force import ArmModel
+from window_washer.scene_objects import stand_box
+from window_washer.topics import STOP_TOPIC, format_state
 from window_washer.window import Window
+from window_washer.window_error import apply_error
 from window_washer.wipe_plan import LanePath, WipePlan
 
 WINDOW = Window.from_yaml(simlib.WINDOW_SIM)
 # start configurations of the test lanes, found by random search (make_lane without `near`)
-NEAR = {-0.085: [2.78, -1.96, -0.65, 0.61, -0.18, -1.65, 2.13], 0.085: [-1.52, 1.58, 2.18, 0.46, 0.19, -1.16, 3.03]}
+NEAR = {0.085: [-2.01, 0.59, 1.83, 0.37, -0.34, -1.36, -1.98], 0.255: [-2.13, 0.92, 1.51, 0.70, -0.95, -0.97, -1.77]}
 
 
 class Recorder:
@@ -50,12 +53,26 @@ class Tcp:
         return np.array(out)
 
 
-def lane_error(tcp, lane, t, q):
-    """Largest distance [m] between the measured TCP and the lane's TCP at the same time; the time at which the
-    controller started the lane is not known, so the best one counts."""
-    want, got = tcp(lane.q), tcp(q)
-    at = lambda t0: np.column_stack([np.interp(t - t0, lane.t, want[:, k]) for k in range(3)])
-    return min(np.linalg.norm(got - at(t0), axis=1).max() for t0 in t[0] + np.arange(-0.2, 0.5, 0.005))
+def lane_error(want, got):
+    """Largest distance [m] of the measured TCP positions from the commanded path, taken as line segments."""
+    a, b = want[:-1], want[1:]
+    ab = b - a
+    k = np.clip(((got[:, None] - a) * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-12), 0, 1)
+    return np.linalg.norm(a + k[..., None] * ab - got[:, None], axis=-1).min(axis=1).max()
+
+
+def commanded_speed(tcp, trajectory, dt=0.02):
+    """Largest TCP speed [m/s] of a trajectory with positions and velocities, interpolated as the controller does
+    (cubic). Not from the joint states: on a loaded machine the controller stalls and catches up."""
+    t = np.array([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in trajectory.points])
+    q, v = (np.array([getattr(p, name) for p in trajectory.points]) for name in ("positions", "velocities"))
+    x = np.arange(0, t[-1], dt)
+    i = np.clip(np.searchsorted(t, x, side="right") - 1, 0, len(t) - 2)
+    h = np.diff(t)[i][:, None]
+    s = (x - t[i])[:, None] / h
+    path = tcp((1 + 2 * s) * (1 - s) ** 2 * q[i] + s * (1 - s) ** 2 * h * v[i]
+               + s**2 * (3 - 2 * s) * q[i + 1] + s**2 * (s - 1) * h * v[i + 1])
+    return np.linalg.norm(np.diff(path, axis=0), axis=1).max() / dt
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +81,6 @@ def rig(tmp_path_factory):
     the start of a lane."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("window_washer_msgs.msg")
-    from rclpy.parameter import Parameter
     from window_washer.executor import ArmExecutor
 
     log = open(tmp_path_factory.mktemp("executor") / "nodes.log", "w")
@@ -73,8 +89,7 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "scene_objects"], **out),
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
-    # faster transfers than on the arm (0.1), only to keep the test short
-    node = rclpy.create_node("test_executor", parameter_overrides=[Parameter("transfer_speed_scale", value=0.5)])
+    node = rclpy.create_node("test_executor")
     arm, recorder = ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
@@ -82,7 +97,7 @@ def rig(tmp_path_factory):
         arm.wait_ready(120)
         q0, q1 = np.zeros(7), np.array(NEAR[0.085])
         s = (1 - np.cos(np.linspace(0, np.pi, 60))) / 2
-        arm.run_lane(LanePath(0, 0, 0, np.linspace(0, 4, 60), q0 + s[:, None] * (q1 - q0), np.zeros(60, bool)))
+        arm.run_lane(LanePath(0, 0, 0, np.linspace(0, 2, 60), q0 + s[:, None] * (q1 - q0), np.zeros(60, bool)))
         yield arm, recorder, node
     finally:
         for p in reversed(procs):
@@ -95,7 +110,7 @@ def rig(tmp_path_factory):
 @pytest.fixture
 def lane(rig):
     arm, *_ = rig
-    return make_lane(arm.are_valid, WINDOW, 0.085, 0.10, -0.05, near=NEAR[0.085])
+    return make_lane(arm.are_valid, WINDOW, 0.085, 0.10, 0.04, near=NEAR[0.085])
 
 
 def refused(motion, *args, reason):
@@ -104,38 +119,35 @@ def refused(motion, *args, reason):
         motion(*args)
 
 
-def test_plan_runs_as_commanded(rig, lane, out_dir):
+def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
     arm, recorder, _ = rig
-    lanes = (lane, make_lane(arm.are_valid, WINDOW, -0.085, 0.10, -0.05, near=NEAR[-0.085]))
-    marks, tcp = [], Tcp()
-    run = arm._run                                                      # note when each motion begins and ends
+    lanes = (make_lane(arm.are_valid, WINDOW, 0.255, 0.10, 0.04, near=NEAR[0.255]), lane)
+    marks, trajectories, states, tcp, run = [], [], [], Tcp(), arm._run
 
-    def noted(trajectory, what):
+    def noted(trajectory, what):                                        # when each motion begins and ends
+        trajectories.append(trajectory)
         t0 = time.monotonic()
         run(trajectory, what)
-        marks.append((what, t0, time.monotonic()))
-    arm._run = noted
-    try:
-        arm.run_plan(WipePlan(WINDOW, -0.02, lanes, 0.1))
-    finally:
-        del arm._run
+        marks.append((t0, time.monotonic()))
+    monkeypatch.setattr(arm, "_run", noted)
+    arm.run_plan(WipePlan(WINDOW, -0.02, lanes, 0.1), lambda state, detail="": states.append(format_state(state, detail)))
     time.sleep(0.1)
-    assert [re.sub(" .*", "", what) for what, *_ in marks] == ["transfer", "lane"] * 2
-    t, q = recorder.since(marks[0][1])
-    gaps, errors = [], []
-    for i, (what, t0, t1) in enumerate(marks):
-        part = (t >= t0) & (t <= t1 + 0.05)
-        if what == "transfer":
-            gaps.append(arm._blade_gap(q[part]))
-        else:
-            errors.append(lane_error(tcp, lanes[i // 2], t[part], q[part]))
-            assert np.abs(q[part][-1] - lanes[i // 2].q[-1]).max() < 1e-3
-    np.savez(out_dir / "executor_run.npz", t=t - t[0], q=q, tcp=tcp(q), marks=[(a - t[0], b - t[0]) for _, a, b in marks],
+    assert states == ["TRANSFER", "LANE: 0", "TRANSFER", "LANE: 1"]
+    t, q = recorder.since(marks[0][0])
+    parts = [q[(t >= t0) & (t <= t1 + 0.05)] for t0, t1 in marks]
+    errors = [lane_error(tcp(l.q), tcp(part)) for l, part in zip(lanes, parts[1::2], strict=True)]
+    gaps = [arm._blade_gap(part) for part in parts[0::2]]
+    speeds = [commanded_speed(tcp, trajectory) for trajectory in trajectories[0::2]]
+    np.savez(out_dir / "executor_run.npz", t=t - t[0], q=q, tcp=tcp(q), marks=np.array(marks) - t[0],
              **{f"lane{i}": tcp(l.q) for i, l in enumerate(lanes)})
-    print(f"\nTCP error along the lanes [mm]: {np.round(np.array(errors) * 1000, 2)}, "
-          f"blade in front of the glass during the transfers, at least [mm]: {np.round(np.array(gaps) * 1000, 1)}")
+    print(f"\nlanes: TCP at most {np.round(np.array(errors) * 1000, 2)} mm from the path; transfers: blade at least "
+          f"{np.round(np.array(gaps) * 1000, 1)} mm off the glass, TCP at most {np.round(np.array(speeds) * 1000, 1)} mm/s; "
+          f"longest gap between joint states {np.diff(t).max() * 1000:.0f} ms")
+    for l, part in zip(lanes, parts[1::2], strict=True):
+        assert np.abs(part[0] - l.q[0]).max() < 0.005 and np.abs(part[-1] - l.q[-1]).max() < 1e-3
     assert max(errors) < 0.002
     assert min(gaps) > 0.009
+    assert 0.03 < max(speeds) <= 0.04                                   # transfer_speed
 
 
 def reaction(recorder, t_stop):
@@ -148,13 +160,12 @@ def reaction(recorder, t_stop):
 
 def test_stop_in_the_middle_of_a_lane(rig, lane, out_dir):
     from std_msgs.msg import String
-    from window_washer.topics import STOP_TOPIC
     arm, recorder, node = rig
     pub = node.create_publisher(String, STOP_TOPIC, 10)
     arm.move_to(lane.q[0])
     t0 = time.monotonic()
     t_stop = []
-    threading.Timer(3.5, lambda: (t_stop.append(time.monotonic()), pub.publish(String(data="too much force")))).start()
+    threading.Timer(2.0, lambda: (t_stop.append(time.monotonic()), pub.publish(String(data="too much force")))).start()
     refused(arm.run_lane, lane, reason="too much force")
     dt = reaction(recorder, t_stop[0])
     t, q = recorder.since(t0)
@@ -196,17 +207,30 @@ def test_stop_ends_the_motion_of_another_node_too(rig, lane):
 def test_transfers_that_must_not_start(rig, lane):
     """From or to a blade on the glass, and to a pose in collision: refused with the reason, the arm stays."""
     arm, *_ = rig
-    onto_glass = make_lane(arm.are_valid, WINDOW, 0.085, 0.10, 0.05, depth=0.003, approach=0.02, near=NEAR[0.085])
+    onto_glass = make_lane(arm.are_valid, WINDOW, 0.085, 0.10, 0.08, depth=0.003, approach=0.02, near=NEAR[0.085])
     arm.move_to(onto_glass.q[0])
-    pressed = int(np.flatnonzero(onto_glass.contact)[-1]) + 1
+    pressed = int(np.flatnonzero(onto_glass.wiping)[-1]) + 1
     refused(arm.move_to, onto_glass.q[pressed - 1], reason="at its end the blade is -[34] mm")
     arm.reset()
     refused(arm.move_to, simlib.FOLDED_Q - [np.pi, 0, 0, 0, 0, 0, 0], reason="MoveIt rejects its end pose")
     arm.reset()
-    arm.run_lane(LanePath(0.085, 0.10, 0.05, onto_glass.t[:pressed], onto_glass.q[:pressed], onto_glass.contact[:pressed]))
+    arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[:pressed], onto_glass.q[:pressed], onto_glass.wiping[:pressed]))
     refused(arm.move_to, lane.q[0], reason="at its start the blade is -[34] mm")
     assert np.abs(arm.current_q() - onto_glass.q[pressed - 1]).max() < 1e-3
     arm.reset()                                                         # leave the glass along the lane
-    arm.run_lane(LanePath(0.085, 0.10, 0.05, onto_glass.t[pressed - 1:] - onto_glass.t[pressed - 1],
-                          onto_glass.q[pressed - 1:], onto_glass.contact[pressed - 1:]))
+    arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[pressed - 1:] - onto_glass.t[pressed - 1],
+                          onto_glass.q[pressed - 1:], onto_glass.wiping[pressed - 1:]))
     arm.move_to(lane.q[0])
+
+
+def test_nothing_is_planned_in_a_wrong_scene(rig, lane, monkeypatch):
+    arm, *_ = rig
+    refused(arm.run_plan, WipePlan(apply_error(WINDOW, normal_offset=0.01), -0.02, (lane,), 0.1), reason="another window")
+    arm.reset()
+    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.02]))
+    refused(arm.move_to, lane.q[0], reason="stand is 20 mm off in MoveIt's scene")
+    arm.reset()
+    monkeypatch.setitem(arm._surroundings, "glass_thickness", 0.012)
+    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.0]))
+    monkeypatch.setattr(arm, "_scene_checked", 0.0)
+    refused(arm.is_valid, lane.q[0], reason="window_glass is 6 mm off")
