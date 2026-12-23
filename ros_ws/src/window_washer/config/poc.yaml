@@ -23,7 +23,7 @@
     window_max_tilt_deg: 20.0     # largest angle between the surface's up axis and the vertical
     window_max_normal_deg: 65.0   # largest angle between its normal and the direction from its centre to the arm base
     window_results: 30            # at least this many results are needed ...
-    window_agree_share: 0.7       # ... and this share of them must agree within the next four limits
+    window_agree_share: 0.6       # ... and this share of them must agree within the next four limits
     window_agree_distance: 0.01   # along the normal: 1 mm of error is about 4 N of contact force
     window_agree_position: 0.03   # along the surface
     window_agree_angle_deg: 3.0

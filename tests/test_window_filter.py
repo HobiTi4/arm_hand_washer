@@ -112,11 +112,11 @@ def test_two_alternating_windows_are_never_published():
                   turned(TRUTH, [0, 0, 1], 8)):
         _, found, status = search(lambda k, w=other: noisy(w if k % 2 else TRUTH, rng), 60)
         assert found is None
-        assert "two different surfaces" in status
+        assert "two groups" in status
 
 
 def test_two_windows_in_random_order_are_not_published():
-    """By chance one of two equally frequent windows leads 21 : 9 for a moment. That must not be enough: seeds 0..199 have
+    """By chance one of two equally frequent windows leads 18 : 12 or more for a moment. That must not be enough: seeds 0..199 have
     many such moments."""
     f, lucky = WindowFilter(LIMITS), 0
     for seed in range(200):

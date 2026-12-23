@@ -28,7 +28,7 @@ class WindowLimits:
     max_tilt_deg: float = 20.0
     max_normal_deg: float = 65.0
     results: int = 30
-    agree_share: float = 0.7
+    agree_share: float = 0.6
     agree_distance: float = 0.01
     agree_position: float = 0.03
     agree_angle_deg: float = 3.0
@@ -99,8 +99,8 @@ class WindowFilter:
         rivals = (agree & rest).sum(axis=1) * rest             # agreeing results outside the group, per result
         second = int(np.argmax(rivals))
         if rivals[second] > n / 2 - 2 * math.sqrt(n):
-            self.status = (f"two different surfaces are seen: {group.sum()} and {rivals[second]} of the last {n} results, "
-                           f"{1000 * np.linalg.norm(diff[ref, second, :3]):.0f} mm apart")
+            self.status = (f"the last {n} results form two groups ({group.sum()} and {rivals[second]}), "
+                           f"{1000 * np.linalg.norm(diff[ref, second, :3]):.0f} mm apart: two surfaces in view, or a drift")
             return None
         if group.sum() < math.ceil(lim.agree_share * n - 1e-9):
             self.status = f"only {group.sum()} of the last {n} results agree"
@@ -176,7 +176,7 @@ def window_from_measurements(kind, distance, width, height, center_height, offse
 def describe(window):
     """The window (in link_base) in words, one fact per line, to compare with the real one using a tape measure."""
     def place(p):
-        side = "straight ahead" if abs(p[1]) < 5e-4 else f"{abs(p[1]):.3f} m to the {'LEFT' if p[1] > 0 else 'RIGHT'}"
+        side = "0 m sideways" if abs(p[1]) < 5e-4 else f"{abs(p[1]):.3f} m to the {'LEFT' if p[1] > 0 else 'RIGHT'}"
         return (f"{abs(p[0]):.3f} m {'ahead' if p[0] >= 0 else 'BEHIND'}, {side}, "
                 f"{abs(p[2]):.3f} m {'ABOVE' if p[2] >= 0 else 'BELOW'} the base")
 
