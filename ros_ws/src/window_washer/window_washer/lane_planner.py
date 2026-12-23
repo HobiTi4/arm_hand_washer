@@ -124,15 +124,11 @@ class _Lane:
         pushes = np.repeat([0.03, 0.01, 0.0], len(q))[:, None]
         tracks = self._follow(arm, np.tile(q, (3, 1)), np.tile(first, 3), inside, pushes)
         tracks = tracks[(np.isfinite(tracks[:, :, 0]).sum(axis=1) - 1) * self.step >= self.min_length]
-        tracks = sorted(tracks, key=lambda q: -np.isfinite(q[:, 0]).sum())
-        self._check(arm, is_valid, tracks, inside)
-
-    def _check(self, arm, is_valid, tracks, inside):
-        """Fill self.candidates from the tracks, longest first; stop when nothing better can come."""
-        tracks = [tracks[i] for i in _distinct(np.array(tracks), 0.15)] if tracks else []
-        for q in tracks:
-            lengths = sorted(len(c.q) for c in self.candidates)
-            if len(lengths) >= CANDIDATES and lengths[-CANDIDATES] >= np.isfinite(q[:, 0]).sum():
+        length = np.isfinite(tracks[:, :, 0]).sum(axis=1)
+        tracks = tracks[np.argsort(-length, kind="stable")]
+        for q in tracks[_distinct(tracks, 0.15)]:            # longest first, until nothing better can come
+            found = sorted(len(c.q) for c in self.candidates)
+            if len(found) >= CANDIDATES and found[-CANDIDATES] >= np.isfinite(q[:, 0]).sum():
                 break
             c = self._valid_part(arm, is_valid, q, inside)
             if c is not None:
@@ -201,8 +197,8 @@ class _Lane:
             q.append(_interpolate(q_nodes, sk[1:] / length))
             wiping.append(np.full(len(tk) - 1, i == 1))
         t, s, wiping = np.concatenate(t), np.concatenate(s), np.concatenate(wiping)
-        wiping[np.flatnonzero(wiping)[0] - 1] = True       # the sample at press_start itself
-        wiping[[0, -1]] = False                             # approach and retract, also where they are the ends of the lane
+        wiping[np.flatnonzero(wiping)[0] - 1] = True         # the sample at press_start itself
+        wiping[[0, -1]] = False                              # approach and retract, also if they are the ends of the lane
         q, ok = arm.ik(np.concatenate(q), np.concatenate(p), self.R)
         speeds = np.diff(q, axis=0) / np.diff(t)[:, None]
         accels = np.diff(speeds, axis=0) / np.diff(t)[1:, None]
