@@ -68,7 +68,8 @@ WORKDIR /project
 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
 # The image people run on the arm's computer: packages, scenes, model and launch files of this commit, built in.
-# Same folder layout as the repository (the packages install files from sim/ and cv/).
+# Same folder layout as the repository (the packages install files from sim/ and cv/). It may run as any user (run.sh
+# takes that of the computer), who then needs the home folder.
 FROM ros AS app
 COPY --chown=dev:dev sim /app/sim
 COPY --chown=dev:dev cv /app/cv
@@ -76,6 +77,8 @@ COPY --chown=dev:dev ros_ws/src /app/ros_ws/src
 WORKDIR /app/ros_ws
 RUN . /opt/ros/jazzy/setup.sh && . /ws/install/setup.sh \
     && colcon build \
-    && echo 'source /app/ros_ws/install/setup.bash' >> /home/dev/.bashrc
+    && echo 'source /app/ros_ws/install/setup.bash' >> /home/dev/.bashrc \
+    && chmod -R a+rwX /home/dev
+ENV HOME=/home/dev
 ENTRYPOINT ["bash", "-c", "source /app/ros_ws/install/setup.bash && exec \"$@\"", "app"]
 CMD ["bash"]

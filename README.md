@@ -9,6 +9,44 @@
 | [`docker/`](docker/) | Образ ROS 2 Jazzy + MoveIt 2 + xarm_ros2 |
 | [`tests/`](tests/) | pytest |
 
+## Запуск готової програми
+
+На комп'ютері (Linux або WSL) потрібен лише Docker і файл [`docker/run.sh`](docker/run.sh): наш код уже всередині образу `app`, нічого збирати не треба.
+
+```bash
+docker/run.sh                                     # імітована рука й вікно, RViz; лезо в 5 см від скла
+docker/run.sh scene:=board press_depth:=0.005     # імітована дошка, з контактом
+docker/run.sh --show-args                         # усі аргументи (файл wipe.launch.py)
+docker exec -it wipe bash                         # другий термінал, для команд оператора
+```
+
+Рука стоїть, доки оператор у другому терміналі не підтвердить: `ros2 service call /wipe/start std_srvs/srv/Trigger`. Зупинити рух: `ros2 topic pub -r 10 /wipe/stop std_msgs/msg/String '{data: оператор}'`; завершити все: Ctrl-C або `docker stop wipe`.
+
+Тека `~/arm_wipe` на комп'ютері — це `/data` у контейнері:
+
+| Файл | Що це |
+|---|---|
+| `poc.yaml` | параметри, які ви змінюєте; решта береться з образу. Помилка в назві — програма не запуститься |
+| `poc_defaults.yaml` | усі параметри з поясненнями (копія з образу, міняти її марно) |
+| `log/`, `log/wipe_runs/` | журнали й записані прогони |
+
+Своя сцена (розміри й відстань виміряні на місці): `docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --distance 0.8 --stand-height 0.9`, далі `docker/run.sh scene:=/data/scene`.
+
+**Справжня рука.** Команда **рухає справжню руку**, її запускає тільки людина біля аварійної кнопки:
+
+```bash
+docker/run.sh arm:=real robot_ip:=<адреса контролера> window:=manual manual_kind:=window manual_distance:=0.80 manual_offset_left:=0 \
+    manual_center_height:=0.45 manual_width:=0.8 manual_height:=1.0 manual_yaw_deg:=0 manual_tilt_deg:=0
+docker/run.sh arm:=real robot_ip:=<адреса контролера> window:=camera      # вікно шукає камера
+```
+
+- `scene:=` дає MoveIt розміри рами, підвіконня чи полиці та стійки: для справжнього місця зробіть свою сцену, типова — з симуляції.
+- Програма не стартує, якщо вільно менше за 2 ГБ пам'яті: коли комп'ютер завмирає, рука потім стрибає.
+- У RViz навмисно немає кнопки Execute. Якщо `safety_monitor` чи інший обов'язковий вузол завершиться, завершиться все, і рука стане на місці.
+- Вузли ROS видно лише на цьому комп'ютері (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`): симуляція на іншому ноутбуці в тій самій мережі не заважає руці.
+- Камера на WSL: у Windows від адміністратора `usbipd list`, `usbipd bind --busid <id>`, `usbipd attach --wsl --busid <id>`; до запуску має з'явитися `/dev/video0`.
+- Щоб версія не змінилася між прогонами, закріпіть її: `ARM_ROS_IMAGE=ghcr.io/hobiti4/arm-ros:<коміт>-app docker/run.sh ...`.
+
 ## Налаштування для учасника команди
 
 Потрібні Docker і Git:
@@ -27,7 +65,7 @@ ros2 launch window_washer_description mujoco_moveit.launch.py # те саме, �
 cd /project && python3 -m pytest && ruff check .              # тести й lint (є в образі)
 ```
 
-Образ збирає CI (amd64 і arm64): після злиття в `main` це тег `jazzy`, а кожен PR публікує свій тег `pr-<номер>`. Щоб спробувати PR до злиття: `docker pull ghcr.io/hobiti4/arm-ros:pr-<номер>` і `docker tag` його як `ghcr.io/hobiti4/arm-ros:jazzy`. Локально (`docker compose -f docker/compose.yaml build`) його треба збирати лише після зміни `docker/Dockerfile` або `requirements.lock`.
+Образ збирає CI (amd64 і arm64): після злиття в `main` це тег `jazzy`, а кожен PR публікує свій тег `pr-<номер>`. Поруч — той самий образ із зібраним нашим кодом: `app`, `<коміт>-app` і `pr-<номер>-app`. Щоб спробувати PR до злиття: `docker pull ghcr.io/hobiti4/arm-ros:pr-<номер>` і `docker tag` його як `ghcr.io/hobiti4/arm-ros:jazzy`. Локально (`docker compose -f docker/compose.yaml build`) його треба збирати лише після зміни `docker/Dockerfile` або `requirements.lock`.
 
 **VS Code:** розширення Dev Containers → «Reopen in Container». Проєкт відкриється всередині того самого образу.
 

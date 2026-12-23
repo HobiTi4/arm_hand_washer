@@ -7,12 +7,13 @@
 arm:=real MOVES THE REAL ARM: only a person standing at the emergency stop starts it, never automation or Claude.
 The arm waits for the operator: nothing moves before START_SERVICE (topics.py) is called.
 """
+import importlib.util
 import os
 
 import yaml
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction, Shutdown
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.logging import launch_config
 from launch_ros.actions import Node
@@ -23,8 +24,12 @@ from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 # stamps, when the arm's driver has died. Our nodes listen to the driver itself, which then falls silent; MoveIt keeps the other.
 DRIVER_JOINT_STATES_TOPIC = "/xarm/joint_states"
 
+# A computer without free memory freezes, and the motion with it. MoveIt, RViz and our nodes take 1-1.5 GB.
+MIN_MEMORY = 2.0        # [GB]
+
 DESCRIPTION = get_package_share_directory("window_washer_description")
-POC = os.path.join(get_package_share_directory("window_washer"), "config", "poc.yaml")
+CONFIG = os.path.join(get_package_share_directory("window_washer"), "config")
+POC = os.path.join(CONFIG, "poc.yaml")
 SCENES = {"window": ("mjcf/scene_window.xml", "config/window_sim.yaml", "config/scene_sim.yaml"),
           "board": ("mjcf/scene_board.xml", "config/board_sim.yaml", "config/board_scene.yaml")}
 
@@ -45,6 +50,21 @@ ARGUMENTS = [
     DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
     DeclareLaunchArgument("robot_ip", default_value="", description="controller of the arm, for arm:=real; no default on purpose"),
     *(DeclareLaunchArgument(name, default_value="", description=text) for name, text in PARAMETERS.items())]
+
+
+_spec = importlib.util.spec_from_file_location("tool", os.path.join(DESCRIPTION, "launch", "tool.py"))
+tool = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tool)
+
+
+def installed(executable):
+    return os.path.isfile(os.path.join(get_package_prefix("window_washer"), "lib", "window_washer", executable))
+
+
+def available_memory():
+    """[GB] that programs can still take on this computer."""
+    with open("/proc/meminfo") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("MemAvailable")) / 1e6
 
 
 def scene_files(scene):
@@ -103,6 +123,10 @@ def setup(context):
     if real != bool(args["robot_ip"]):
         raise RuntimeError("arm:=real needs the address of the controller, robot_ip:=..." if real else
                            "robot_ip is only for arm:=real")
+    memory = available_memory()
+    if real and memory < MIN_MEMORY:
+        raise RuntimeError(f"only {memory:.1f} GB of memory are free, the real arm needs {MIN_MEMORY:.0f} GB: a computer that freezes "
+                           "makes the arm jump. Close other programs and start again")
     scene_xml, window_file, surroundings = scene_files(args["scene"])
     parameters = merged_parameters(args)
     params_file = os.path.join(launch_config.log_dir, "wipe_parameters.yaml")
@@ -111,23 +135,29 @@ def setup(context):
 
     def node(executable, required=False, **own_parameters):
         """A node of this package. required: without it nobody may go on, the launch ends and with it every motion."""
+        if not installed(executable):                           # its PR is not merged yet
+            if real:
+                raise RuntimeError(f"this version has no {executable}: it is not ready for the real arm")
+            return LogInfo(msg=f"WARNING: this version has no {executable}, the run is incomplete")
         return Node(package="window_washer", executable=executable, output="screen",
                     parameters=[params_file, own_parameters] if own_parameters else [params_file],
                     remappings=[(JOINT_STATES_TOPIC, DRIVER_JOINT_STATES_TOPIC)] if real else [],
-                    on_exit=[Shutdown(reason=f"{executable} ended")] if required else None)
+                    on_exit=tool.end_launch(f"{executable} ended") if required else None)
 
-    rviz = {"show_rviz": args["rviz"]}
+    rviz = {"show_rviz": args["rviz"], "rviz_config": os.path.join(CONFIG, "wipe.rviz")}
     if real:
         actions = [include("real_moveit.launch.py", robot_ip=args["robot_ip"], **rviz)]
     elif arm == "mujoco":
         actions = [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, **rviz)]
     else:
         # fake hardware starts with all joints at 0, where the blade is inside the stand: bring it to home_q
-        home = {"trajectory": {"joint_names": [f"joint{i}" for i in range(1, 8)],
-                               "points": [{"positions": parameters["home_q"], "time_from_start": {"sec": 3}}]}}
-        actions = [include("fake_moveit.launch.py", **rviz),
-                   ExecuteProcess(cmd=["ros2", "action", "send_goal", TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
-                                       yaml.safe_dump(home, default_flow_style=True)], output="log")]
+        joints = [f"joint{i}" for i in range(1, 8)]
+        home = {"trajectory": {"joint_names": joints, "points": [{"positions": parameters["home_q"], "time_from_start": {"sec": 3}}]},
+                "path_tolerance": [{"name": j, "position": 10.0} for j in joints]}     # a slow computer must not end this one
+        actions = [include("fake_moveit.launch.py", **rviz), tool.limit_path_error(),
+                   ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep -q SUCCEEDED; do sleep 1; done',
+                                       "go_home", TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
+                                       yaml.safe_dump(home, default_flow_style=True)], output="log")]     # refused until the controller is active
 
     if window == "sim":
         actions.append(node("window_source", window_file=window_file))
@@ -143,7 +173,7 @@ def setup(context):
             actions.append(node("sim_camera", scene_xml=scene_xml))
     return [LogInfo(msg=f"parameters of this run: {params_file}"), *actions,
             node("scene_objects", scene_file=surroundings),
-            node("contact_monitor", required=True),
+            node("contact_monitor", required=True, log_period=10.0),    # [s] or its log hides everything else
             node("safety_monitor", required=True),
             node("run_recorder"),
             node("wipe_scenario", required=True, window_from="camera" if window == "camera" else "topic")]
