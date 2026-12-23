@@ -223,6 +223,7 @@ def check_plan(plan, limits, kin):
     limits: Limits; kin: ArmKinematics. Every lane is checked as the controller will run it (joints interpolated
     linearly between the samples): numbers and time, joint limits, jumps and speeds, TCP and approach speed, press
     depth of the whole blade, blade inside the surface, path = the lane it claims, start and end off the surface.
+    Lanes are counted from 0, as in the state LANE.
     """
     out = check_window(plan.window)
     if out:
@@ -232,7 +233,7 @@ def check_plan(plan, limits, kin):
     if not plan.lanes:
         out.append("no lanes")
     for i, lane in enumerate(plan.lanes):
-        out += [f"lane {i + 1}: {p}" for p in _check_lane(lane, plan.window, plan.press_depth, limits, kin)]
+        out += [f"lane {i}: {p}" for p in _check_lane(lane, plan.window, plan.press_depth, limits, kin)]
     return out
 
 

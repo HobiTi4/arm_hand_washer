@@ -96,8 +96,8 @@ def swap_time(t):
 def test_every_fault_of_a_lane_is_found(plan, fault, reason):
     bad = replace(plan, lanes=(plan.lanes[0], fault(plan.lanes[1]), plan.lanes[2]))
     problems = check_plan(bad, LIMITS, KIN)
-    assert any(p.startswith("lane 2: ") and reason in p for p in problems), problems
-    assert all(p.startswith("lane 2: ") for p in problems)
+    assert any(p.startswith("lane 1: ") and reason in p for p in problems), problems
+    assert all(p.startswith("lane 1: ") for p in problems)
 
 
 def test_faults_of_the_whole_plan(plan):
