@@ -5,8 +5,10 @@ A run is a folder with
                 every state and stop message; rewritten on every change
   run.npz       t (n,), lane (n,), q qd tau (n, 7), tcp_pos (n, 3), tcp_rot (n, 3, 3) in link_base, force_est force_true
                 (n,); lane = -1 outside the lanes, NaN where unknown; written at the end
-  samples.raw   the samples while the run is recorded, one row of float64 each, removed once run.npz exists. A killed
-                recorder leaves this file behind and load_run reads it, so nothing is lost.
+  *.raw         the raw streams (STREAMS) while the run is recorded, rows of float64 with their own time, removed once
+                run.npz exists. A killed recorder leaves them behind and load_run reads them, so nothing is lost.
+The streams are put together by time only at the end: under load the messages of different topics are handled late and
+in any order. So a joint sample gets the state (and lane) and the force that were valid at its own time.
 t is seconds from the start of the run (the first moving state) everywhere; states before it have t < 0. There are no
 samples while the arm waits for the plan and the operator.
 
@@ -21,10 +23,13 @@ import re
 import numpy as np
 
 from window_washer.contact_force import ArmModel
+from window_washer.topics import DONE, IDLE, LANE, MOVING_STATES, STOPPED, parse_state
 from window_washer.window import Window, matrix_from_quat_xyzw, quat_xyzw_from_matrix
 
 INTERRUPTED = "INTERRUPTED"                # the result of a run whose end was not recorded; else DONE or STOPPED
-ROW = 1 + 3 * 7 + 3                        # t, q, qd, tau, force_est, force_true, lane
+END_STATES = (DONE, STOPPED, IDLE)
+STREAMS = dict(joints=1 + 3 * 7, force_est=2, force_true=2)        # row length: t, then q, qd, tau or the force
+FORCE_MAX_AGE = 0.2                        # [s] an older force value counts as unknown
 
 
 def format_plan(press_depth, coverage, notes=()):
@@ -65,14 +70,14 @@ def tcp_poses(q, model):
 
 
 class RunWriter:
-    """Writes one run into the new folder `folder`. Every sample is handed to the operating system at once."""
+    """Writes one run into the new folder `folder`. Every row is handed to the operating system at once."""
 
     def __init__(self, folder, plan, window=None, parameters=None, start="", events=()):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True)
         self.info = dict(start=start, result=None, reasons=[], plan=plan, window=window and window_to_dict(window),
                          parameters=parameters or {}, events=[])
-        self.raw = open(self.folder / "samples.raw", "wb", buffering=0)
+        self.raw = {name: open(self.folder / f"{name}.raw", "wb", buffering=0) for name in STREAMS}
         self.save()
         for t, text in events:
             self.event(t, text)
@@ -83,35 +88,57 @@ class RunWriter:
         tmp.write_text(json.dumps(self.info, indent=1, default=list))
         os.replace(tmp, self.folder / "run.json")
 
-    def add(self, t, q, qd=None, tau=None, force_est=np.nan, force_true=np.nan, lane=-1):
-        """One sample; q, qd, tau: joint1..joint7, None or NaN = unknown."""
+    def add(self, t, q, qd=None, tau=None):
+        """One joint sample; q, qd, tau: joint1..joint7, None or NaN = unknown."""
         nan = np.full(7, np.nan)
-        row = np.r_[t, q, nan if qd is None else qd, nan if tau is None else tau, force_est, force_true, lane]
-        self.raw.write(row.astype(float).tobytes())
+        self.raw["joints"].write(np.r_[t, q, nan if qd is None else qd, nan if tau is None else tau].astype(float).tobytes())
+
+    def add_force(self, stream, t, value):
+        """One force value; stream: "force_est" or "force_true"."""
+        self.raw[stream].write(np.array([t, value], float).tobytes())
 
     def event(self, t, text):
+        """A STATE_TOPIC message, or a note that starts with the name of another topic ("/wipe/stop: ...")."""
         self.info["events"].append([round(t, 3), text])
         self.save()
 
     def finish(self, result, reasons, model):
         """Write run.npz; model: path of xarm7_tool.xml for the TCP poses."""
-        self.raw.close()
+        for f in self.raw.values():
+            f.close()
         self.info["result"], self.info["reasons"] = result, list(reasons)
-        self.save()                        # first: if the rest fails, the result and the raw samples are there
+        self.save()                        # first: if the rest fails, the result and the raw streams are there
         tmp = self.folder / "run.npz.tmp"
         with open(tmp, "wb") as f:
-            np.savez_compressed(f, **_read_raw(self.folder / "samples.raw", model))
+            np.savez_compressed(f, **_from_raw(self.folder, self.info["events"], model))
         os.replace(tmp, self.folder / "run.npz")
-        (self.folder / "samples.raw").unlink()
+        for name in STREAMS:
+            (self.folder / f"{name}.raw").unlink()
 
 
-def _read_raw(path, model):
-    x = np.fromfile(path)
-    x = x[:len(x) // ROW * ROW].reshape(-1, ROW)               # a kill can cut the last row
-    q = x[:, 1:8]
+def _rows(folder, stream):
+    """The rows of a raw stream in the order of their time, without repeated ones."""
+    x, width = np.fromfile(folder / f"{stream}.raw"), STREAMS[stream]
+    x = x[:len(x) // width * width].reshape(-1, width)         # a kill can cut the last row
+    return x[np.unique(x[:, 0], return_index=True)[1]]
+
+
+def _from_raw(folder, events, model):
+    x = _rows(folder, "joints")
+    states = [(t, *parse_state(text)) for t, text in events if not text.startswith("/")]
+    index = [re.match(r"\d+", detail) if state == LANE else None for _, state, detail in states]
+    lanes = np.array([int(m[0]) if m else -1 for m in index] + [-1])
+    moving = np.array([state in (*MOVING_STATES, *END_STATES) for _, state, _ in states] + [False])
+    now = np.searchsorted([s[0] for s in states], x[:, 0], side="right") - 1       # -1, before every state: not moving
+    x, now = x[moving[now]], now[moving[now]]
+    t, q = x[:, 0], x[:, 1:8]
     pos, rot = tcp_poses(q, model)
-    return dict(t=x[:, 0], lane=x[:, 24].astype(int), q=q, qd=x[:, 8:15], tau=x[:, 15:22], tcp_pos=pos, tcp_rot=rot,
-                force_est=x[:, 22], force_true=x[:, 23])
+    data = dict(t=t, lane=lanes[now], q=q, qd=x[:, 8:15], tau=x[:, 15:22], tcp_pos=pos, tcp_rot=rot)
+    for name in ("force_est", "force_true"):
+        f = np.vstack([[-np.inf, np.nan], _rows(folder, name)])
+        last = np.searchsorted(f[:, 0], t, side="right") - 1
+        data[name] = np.where(t - f[last, 0] < FORCE_MAX_AGE, f[last, 1], np.nan)
+    return data
 
 
 def load_run(folder, model):
@@ -122,7 +149,7 @@ def load_run(folder, model):
         with np.load(folder / "run.npz") as f:
             data = dict(f)
     else:
-        data = _read_raw(folder / "samples.raw", model)
+        data = _from_raw(folder, info["events"], model)
     if info["result"] is None:
         info["result"], info["reasons"] = INTERRUPTED, ["the recorder died during the run"]
     return info, data

@@ -53,7 +53,7 @@ class Robot:
                                  velocity=[0.0] * 7, effort=np.arange(7.0)[::-1].tolist())
             js.header.stamp = self.node.get_clock().now().to_msg()
             if force:
-                w = self.WrenchStamped()
+                w = self.WrenchStamped(header=js.header)
                 w.wrench.force.z = 17.0
                 self.wrench.publish(w)
                 self.true.publish(self.Float64(data=18.0))
@@ -117,11 +117,12 @@ def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
     assert info["parameters"]["wipe_speed"] == 0.04 and info["window"]["position"] == pytest.approx([0.75, 0, 0.45])
     t, lane, n = x["t"], x["lane"], len(x["t"])
     assert 165 <= n <= 170 and 0 <= t[0] < 0.5 and np.all(np.diff(t) > 0)
-    assert not np.any((t > t_event["PLANNING"] + 0.1) & (t < t_event["TRANSFER"]))
+    assert not np.any((t > t_event["PLANNING"]) & (t < t_event["TRANSFER"]))
     assert np.sum(lane == 0) == pytest.approx(100, abs=3) and set(lane) == {-1, 0}
     assert np.all(lane[(t > t_event["LANE"]) & (t < t_event["STOPPED"])] == 0) and np.all(lane[-15:] == -1)
     assert np.allclose(x["tau"], np.arange(7.0)) and np.allclose(x["q"][:, 1:], simlib.WORK_Q[1:])      # joint order
-    assert np.allclose(x["force_true"][60:95], 18.0) and np.allclose(x["force_est"][60:95], 17.0)
+    i = np.flatnonzero(lane == 0)[5:45]                        # not the first ones: before them there was no force for 0.2 s
+    assert np.allclose(x["force_true"][i], 18.0) and np.allclose(x["force_est"][i], 17.0)
     assert np.isnan(x["force_true"][-20:]).all() and np.isnan(x["force_est"][-20:]).all()       # old values are not kept
 
 

@@ -28,8 +28,11 @@ def run_folder(tmp_path_factory):
 
     def sample(t, d):
         q, qd, tau = d.qpos[:7].copy(), d.qvel[:7].copy(), d.qfrc_actuator[:7].copy()
-        run.add(t, q, qd, tau, arm.wrench(q, tau, qd)[2], glass_normal_force(m, d), lane=0)
+        run.add(t, q, qd, tau)
+        run.add_force("force_est", t, arm.wrench(q, tau, qd)[2])
+        run.add_force("force_true", t, glass_normal_force(m, d))
 
+    run.event(0.0, "LANE: 0")
     run_path(m, d, lane_path(m, d, window, 0.0, V_TOP, V_BOTTOM, 0.005, simlib.WORK_Q), sample)
     run.finish("DONE", [], simlib.TOOL_XML)
     return run.folder
