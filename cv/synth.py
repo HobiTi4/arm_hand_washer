@@ -9,7 +9,7 @@ TVs and cupboards, seen by a D435i colour camera 0.4-2.5 m away, often with the 
 World frame of these rooms: x to the right along the wall, y into the wall (its face is y = 0, the room is y < 0), z up.
 Set LIBGL_ALWAYS_SOFTWARE=1 to render on the CPU (as fast, the GPU stays free).
 """
-import argparse, csv, functools, io, math, multiprocessing, os, sys
+import argparse, csv, io, math, multiprocessing, os, sys
 from pathlib import Path
 
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -29,7 +29,7 @@ COLOUR_FOV_V = math.radians(42.5)       # D435i colour stream, 69.4 x 42.5 deg a
 # class of a geom = the first prefix its name starts with, anything else is background; also fits mjcf/scene_window.xml
 GEOM_CLASSES = (("glass", WINDOW_GLASS), ("frame_", WINDOW_FRAME), ("board_frame", BOARD_FRAME), ("board_surface", BOARD_SURFACE))
 HIDDEN_GROUP = 5                        # geom group the glass is moved to while the depth is rendered
-_renderer = None                        # (model, Renderer): MuJoCo gives garbage with several renderers in one process
+_renderer = None                        # (model, Renderer, geom classes): several renderers in one process give garbage frames
 
 
 def colour_intrinsics(width=WIDTH, height=HEIGHT):
@@ -38,7 +38,6 @@ def colour_intrinsics(width=WIDTH, height=HEIGHT):
     return f, f, width / 2, height / 2
 
 
-@functools.lru_cache(maxsize=1)
 def geom_classes(model):
     """Class id of every geom, from its name."""
     names = [model.geom(i).name for i in range(model.ngeom)]
@@ -56,9 +55,9 @@ def render_rgbd(model, data, camera, width=WIDTH, height=HEIGHT):
     global _renderer
     if _renderer is None:
         model.vis.global_.offwidth, model.vis.global_.offheight = width, height
-        _renderer = model, mujoco.Renderer(model, height, width)
-    r = _renderer[1]
-    if _renderer[0] is not model or (r.width, r.height) != (width, height):
+        _renderer = model, mujoco.Renderer(model, height, width), geom_classes(model)
+    rendered_model, r, classes = _renderer
+    if rendered_model is not model or (r.width, r.height) != (width, height):
         raise RuntimeError("render_rgbd: one process can render only one model at one image size")
     options = mujoco.MjvOption()
     options.sitegroup[:] = 0            # markers, not things a camera sees
@@ -71,12 +70,11 @@ def render_rgbd(model, data, camera, width=WIDTH, height=HEIGHT):
             c.frustum_bottom, c.frustum_width = -c.frustum_top, 0       # width 0 = from the image's aspect ratio
         return r.render()
 
-    classes = geom_classes(model)
     rgb = render().copy()
     r.enable_segmentation_rendering()
     seg = render()
     r.disable_segmentation_rendering()
-    is_geom = seg[..., 1] == mujoco.mjtObj.mjOBJ_GEOM
+    is_geom = seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)      # int(): numpy compares with the enum pixel by pixel in Python
     label = np.where(is_geom, classes[np.where(is_geom, seg[..., 0], 0)], BACKGROUND).astype(np.uint8)
 
     glass = classes == WINDOW_GLASS
