@@ -21,7 +21,8 @@ while [ -z "$got" ]; do
 done
 
 mkdir -p "$root/ros_ws/log"
-docker run --rm --memory 2g -e PYTHONDONTWRITEBYTECODE=1 -e LIBGL_ALWAYS_SOFTWARE=1 -e ROS_LOG_DIR=/tmp/roslog \
+# LOCALHOST: containers share the docker bridge, without it the nodes of parallel runs discover each other
+docker run --rm --memory 2g -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e PYTHONDONTWRITEBYTECODE=1 -e LIBGL_ALWAYS_SOFTWARE=1 -e ROS_LOG_DIR=/tmp/roslog \
     -v "$root":/project -w /project "$image" timeout "${ARM_ROS_TIMEOUT:-540}" bash -c '
     source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash && cd ros_ws &&
     { colcon --log-base /tmp/log build --build-base /tmp/build --install-base /tmp/install > /tmp/build.log 2>&1 ||
