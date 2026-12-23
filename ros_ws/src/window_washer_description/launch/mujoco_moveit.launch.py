@@ -1,7 +1,7 @@
 """MoveIt + RViz with the xArm7 simulated in MuJoCo (window_washer mujoco_arm): real contact forces. Safe to run anywhere.
 
 Like fake_moveit.launch.py, but the mujoco_arm node stands in for ros2_control and its fake hardware.
-Arguments: scene_xml (a scene MJCF, default the window scene), show_rviz (true).
+Arguments: scene_xml (a scene MJCF, default the window scene), params_file (default poc.yaml: home_q), show_rviz (true).
 """
 import importlib.util
 import os
@@ -42,9 +42,10 @@ def generate_launch_description():
     parameters = os.path.join(get_package_share_directory("window_washer"), "config", "poc.yaml")
     return LaunchDescription([
         DeclareLaunchArgument("scene_xml", default_value=scene, description="MuJoCo scene with the arm and the surface"),
+        DeclareLaunchArgument("params_file", default_value=parameters, description="parameters of the run (home_q)"),
         DeclareLaunchArgument("show_rviz", default_value="true"),
         Node(package="window_washer", executable="mujoco_arm", output="screen",
-             parameters=[parameters, {"scene_xml": LaunchConfiguration("scene_xml")}]),
+             parameters=[LaunchConfiguration("params_file"), {"scene_xml": LaunchConfiguration("scene_xml")}]),
         OpaqueFunction(function=_moveit),
         *tool.camera_tf_nodes(),
     ])

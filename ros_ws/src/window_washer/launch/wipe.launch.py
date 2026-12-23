@@ -1,0 +1,153 @@
+"""Everything for one wiping run: the arm (simulated or real) with MoveIt, the source of /window, the watchers, the scenario.
+
+    ros2 launch window_washer wipe.launch.py                                  # simulated arm and window, 5 cm off the glass
+    ros2 launch window_washer wipe.launch.py scene:=board press_depth:=0.005  # simulated whiteboard, with contact
+    ros2 launch window_washer wipe.launch.py --show-args                      # all arguments
+
+arm:=real MOVES THE REAL ARM: only a person standing at the emergency stop starts it, never automation or Claude.
+The arm waits for the operator: nothing moves before START_SERVICE (topics.py) is called.
+"""
+import os
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction, Shutdown
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.logging import launch_config
+from launch_ros.actions import Node
+
+from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
+
+# On the real arm /joint_states comes from a joint_state_publisher that repeats the last values for ever, with new time
+# stamps, when the arm's driver has died. Our nodes listen to the driver itself, which then falls silent; MoveIt keeps the other.
+DRIVER_JOINT_STATES_TOPIC = "/xarm/joint_states"
+
+DESCRIPTION = get_package_share_directory("window_washer_description")
+POC = os.path.join(get_package_share_directory("window_washer"), "config", "poc.yaml")
+SCENES = {"window": ("mjcf/scene_window.xml", "config/window_sim.yaml", "config/scene_sim.yaml"),
+          "board": ("mjcf/scene_board.xml", "config/board_sim.yaml", "config/board_scene.yaml")}
+
+# parameters of poc.yaml that are also launch arguments
+PARAMETERS = {"press_depth": "[m] behind the surface; negative = that far off it, without contact",
+              **{f"manual_{name}": "for window:=manual, see poc.yaml" for name in
+                 ("kind", "distance", "offset_left", "center_height", "width", "height", "yaw_deg", "tilt_deg")}}
+ARGUMENTS = [
+    DeclareLaunchArgument("arm", default_value="mujoco", choices=["mujoco", "fake", "real"],
+                          description="mujoco: simulated with contact forces; fake: simulated without; real: MOVES THE REAL ARM"),
+    DeclareLaunchArgument("window", default_value="sim", choices=["sim", "manual", "camera"],
+                          description="sim: as in the scene; manual: measured by hand (manual_*); camera: found by perception"),
+    DeclareLaunchArgument("scene", default_value="window",
+                          description="window, board or a folder written by make_scene.py: the simulated world; for every arm the "
+                                      "sizes of frame, sill or tray and stand that MoveIt avoids"),
+    DeclareLaunchArgument("params_file", default_value="",
+                          description="file like config/poc.yaml with the parameters to change, the others keep their values"),
+    DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
+    DeclareLaunchArgument("robot_ip", default_value="", description="controller of the arm, for arm:=real; no default on purpose"),
+    *(DeclareLaunchArgument(name, default_value="", description=text) for name, text in PARAMETERS.items())]
+
+
+def scene_files(scene):
+    """(MuJoCo scene, its true window, its surroundings) of a scene of this repository or a folder of make_scene.py."""
+    folder, names = (DESCRIPTION, SCENES[scene]) if scene in SCENES else (scene, ("scene.xml", "window.yaml", "surroundings.yaml"))
+    paths = [os.path.join(os.path.abspath(folder), name) for name in names]
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        raise RuntimeError(f"scene:={scene}: no file {', '.join(missing)}")
+    return paths
+
+
+def like(default, value, name):
+    """value with the type of the default: ROS refuses 0 where it expects 0.0."""
+    if isinstance(default, list) and isinstance(value, list):
+        return [like(default[0], v, name) for v in value]
+    if isinstance(default, float) and type(value) is int:
+        return float(value)
+    if type(value) is not type(default):
+        raise RuntimeError(f"{name}: {value!r} is not a {type(default).__name__} (decimal point, no comma: 0.005)")
+    return value
+
+
+def merged_parameters(args):
+    """poc.yaml with the changes of params_file and, above them, of the command line. A name that poc.yaml does not have is
+    an error: ROS would ignore it silently, and somebody relies on that limit."""
+    with open(POC) as f:
+        parameters = yaml.safe_load(f)["/**"]["ros__parameters"]
+    changes = {}
+    if args["params_file"]:
+        with open(args["params_file"]) as f:
+            sections = yaml.safe_load(f) or {}
+        if set(sections) - {"/**"}:
+            raise RuntimeError(f"{args['params_file']}: only the section /** is supported, not {', '.join(set(sections) - {'/**'})}")
+        changes = (sections.get("/**") or {}).get("ros__parameters") or {}
+    changes = {**changes, **{name: yaml.safe_load(args[name]) for name in PARAMETERS if args[name]}}
+    unknown = set(changes) - set(parameters)
+    if unknown:
+        raise RuntimeError(f"unknown parameters: {', '.join(sorted(unknown))}. {POC} has all of them")
+    return {**parameters, **{name: like(parameters[name], value, name) for name, value in changes.items()}}
+
+
+def include(launch_file, **arguments):
+    return IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(DESCRIPTION, "launch", launch_file)),
+                                    launch_arguments=arguments.items())
+
+
+def setup(context):
+    args = dict(context.launch_configurations)
+    unknown = set(args) - {a.name for a in ARGUMENTS}
+    if unknown:                                                 # ros2 launch would ignore a mistyped name
+        raise RuntimeError(f"unknown arguments: {', '.join(sorted(unknown))}, see --show-args")
+    arm, window, real = args["arm"], args["window"], args["arm"] == "real"
+    if real and window == "sim":
+        raise RuntimeError("window:=sim is the window of the simulation. For the real arm: window:=camera or window:=manual")
+    if real != bool(args["robot_ip"]):
+        raise RuntimeError("arm:=real needs the address of the controller, robot_ip:=..." if real else
+                           "robot_ip is only for arm:=real")
+    scene_xml, window_file, surroundings = scene_files(args["scene"])
+    parameters = merged_parameters(args)
+    params_file = os.path.join(launch_config.log_dir, "wipe_parameters.yaml")
+    with open(params_file, "w") as f:
+        yaml.safe_dump({"/**": {"ros__parameters": parameters}}, f)
+
+    def node(executable, required=False, **own_parameters):
+        """A node of this package. required: without it nobody may go on, the launch ends and with it every motion."""
+        return Node(package="window_washer", executable=executable, output="screen",
+                    parameters=[params_file, own_parameters] if own_parameters else [params_file],
+                    remappings=[(JOINT_STATES_TOPIC, DRIVER_JOINT_STATES_TOPIC)] if real else [],
+                    on_exit=[Shutdown(reason=f"{executable} ended")] if required else None)
+
+    rviz = {"show_rviz": args["rviz"]}
+    if real:
+        actions = [include("real_moveit.launch.py", robot_ip=args["robot_ip"], **rviz)]
+    elif arm == "mujoco":
+        actions = [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, **rviz)]
+    else:
+        # fake hardware starts with all joints at 0, where the blade is inside the stand: bring it to home_q
+        home = {"trajectory": {"joint_names": [f"joint{i}" for i in range(1, 8)],
+                               "points": [{"positions": parameters["home_q"], "time_from_start": {"sec": 3}}]}}
+        actions = [include("fake_moveit.launch.py", **rviz),
+                   ExecuteProcess(cmd=["ros2", "action", "send_goal", TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
+                                       yaml.safe_dump(home, default_flow_style=True)], output="log")]
+
+    if window == "sim":
+        actions.append(node("window_source", window_file=window_file))
+    elif window == "manual":
+        actions.append(node("window_manual", required=True))
+    else:
+        actions += [node("perception"), node("window_gate")]
+        if real:                                                # 16:9 = the whole view of the colour camera, what the model was trained on
+            actions.append(Node(package="realsense2_camera", executable="realsense2_camera_node", namespace="camera", name="camera",
+                                output="screen", parameters=[{"align_depth.enable": True, "rgb_camera.color_profile": "640x360x15",
+                                                              "depth_module.depth_profile": "640x360x15"}]))
+        else:
+            actions.append(node("sim_camera", scene_xml=scene_xml))
+    return [LogInfo(msg=f"parameters of this run: {params_file}"), *actions,
+            node("scene_objects", scene_file=surroundings),
+            node("contact_monitor", required=True),
+            node("safety_monitor", required=True),
+            node("run_recorder"),
+            node("wipe_scenario", required=True, window_from="camera" if window == "camera" else "topic")]
+
+
+def generate_launch_description():
+    return LaunchDescription([*ARGUMENTS, OpaqueFunction(function=setup)])
