@@ -54,7 +54,7 @@ JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) 
 OFF_SURFACE = 0.01               # [m] a transfer keeps the tool at least this far in front of the surface
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
 PLANS = 8                        # per transfer: MoveIt plans at random, some plans fail and some make large detours
-_ERROR_NAMES = {getattr(MoveItErrorCodes, n): n for n in dir(MoveItErrorCodes) if n.isupper()}
+_ERROR_NAMES = {v: n for n in dir(MoveItErrorCodes) if n.isupper() and isinstance(v := getattr(MoveItErrorCodes, n), int)}
 
 
 class ArmError(RuntimeError):
