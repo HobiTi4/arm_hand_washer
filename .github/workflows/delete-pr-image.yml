@@ -6,9 +6,11 @@ on:
   pull_request:
     types: [closed]
 
-# One at a time: two runs would read tags the other one is just deleting.
+# One at a time: two runs would read tags the other one is just deleting. queue: max keeps every waiting run
+# (by default a new one cancels the one that waits, and its image would stay forever).
 concurrency:
   group: delete-pr-image
+  queue: max
 
 permissions:
   contents: read
