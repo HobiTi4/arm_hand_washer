@@ -4,7 +4,7 @@
 # frame_id: the frame of the pose, normally link_base (the arm base)
 std_msgs/Header header
 
-# Centre of the glass surface. Orientation: x along the width, y up along the height,
+# Centre of the glass surface. Orientation: x along the width, to the right seen from the robot, y up along the height,
 # z the glass normal pointing out of the glass towards the robot.
 geometry_msgs/Pose pose
 

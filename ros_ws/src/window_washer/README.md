@@ -10,14 +10,14 @@
 |---|---|
 | `header.frame_id` | кадр пози, зазвичай `link_base` (основа руки) |
 | `pose.position` | центр поверхні скла |
-| `pose.orientation` | x — уздовж ширини, y — вгору вздовж висоти, z — нормаль скла, від скла до руки |
+| `pose.orientation` | x — уздовж ширини, праворуч, якщо дивитися від руки, y — вгору вздовж висоти, z — нормаль скла, від скла до руки |
 | `width`, `height` | розмір видимого скла, м |
 
 Топік — `/window` (`WINDOW_TOPIC`), QoS reliable + transient local (`WINDOW_QOS`): вузол, що підписався пізніше, все одно отримає останнє вікно.
 
 На справжній руці вікно публікує CV. У симуляції — точне положення вікна зі сцени: `generate.py` записує його в `window_washer_description/config/window_sim.yaml`.
 
-У Python вікно — це `window_washer.window.Window` (numpy-масиви, без ROS): `normal`, `to_frame(u, v)` (точка на склі за координатами від центру), `corners()`, `Window.from_yaml(...)`. Перетворення в повідомлення й назад — `window_washer.window_msg.to_msg` / `from_msg`.
+У Python вікно — це `window_washer.window.Window` (numpy-масиви, без ROS): `normal`, `to_frame(u, v)` (точка на склі за координатами від центру), `corners()`, `Window.from_yaml(...)`. Неможливі дані (NaN, розмір ≤ 0, осі, що не утворюють праву ортонормовану трійку) — `ValueError`. Перетворення в повідомлення й назад — `window_washer.window_msg.to_msg` / `from_msg`.
 
 ## Джерело вікна в симуляції
 

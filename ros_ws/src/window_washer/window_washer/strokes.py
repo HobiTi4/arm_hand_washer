@@ -71,6 +71,8 @@ def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_
     """
     if press_depth < 0 or approach_dist <= 0:
         raise ValueError("press_depth must be >= 0 and approach_dist > 0")
+    if not np.isfinite([blade_length, press_depth, approach_dist, overlap, edge_margin, drag_deg]).all():
+        raise ValueError("stroke parameters must be finite")
     v_top, v_bottom = window.height / 2 - edge_margin, -window.height / 2 + edge_margin
     if v_top <= v_bottom:
         raise ValueError(f"glass {window.height:.3f} m is not taller than 2 x margin {edge_margin:.3f} m")

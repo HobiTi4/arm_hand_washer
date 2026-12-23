@@ -116,6 +116,8 @@ def test_default_press_depth_is_5mm():
     dict(width=0.8, height=1.0, press_depth=-0.001),
     dict(width=0.8, height=1.0, approach_dist=0.0),
     dict(width=0.8, height=1.0, blade_length=0.0),
+    *(dict(width=0.8, height=1.0, **{name: math.nan})
+      for name in ("press_depth", "approach_dist", "overlap", "edge_margin", "drag_deg")),
 ])
 def test_impossible_input_raises(kwargs):
     win = Window(np.zeros(3), np.eye(3), kwargs.pop("width"), kwargs.pop("height"))
