@@ -13,4 +13,10 @@ set(SIM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../sim/xarm7_window_head)
 install(DIRECTORY ${SIM_DIR}/mjcf/ DESTINATION share/${PROJECT_NAME}/mjcf)
 install(DIRECTORY ${SIM_DIR}/meshes/ DESTINATION share/${PROJECT_NAME}/meshes)
 
+# Camera code of cv/ for perception (classes.py) and sim_camera (synth.py), in the folders of the repository: synth.py finds
+# generate.py (camera parameters) relative to itself.
+set(CV_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../cv)
+install(FILES ${CV_DIR}/classes.py ${CV_DIR}/synth.py DESTINATION share/${PROJECT_NAME}/cv)
+install(FILES ${SIM_DIR}/scripts/generate.py DESTINATION share/${PROJECT_NAME}/sim/xarm7_window_head/scripts)
+
 ament_package()

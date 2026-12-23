@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = "window_washer"
@@ -10,6 +12,7 @@ setup(
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/config", ["config/poc.yaml"]),
+        ("share/" + package_name + "/models", glob("models/*.onnx")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
@@ -23,6 +26,8 @@ setup(
         "window_source = window_washer.window_source:main",
         "contact_monitor = window_washer.contact_monitor:main",
         "scene_objects = window_washer.scene_objects_node:main",
+        "perception = window_washer.perception:main",
+        "sim_camera = window_washer.sim_camera:main",
         "mujoco_arm = window_washer.mujoco_arm:main",
     ]},
 )

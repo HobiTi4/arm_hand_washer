@@ -93,6 +93,17 @@ def render_rgbd(model, data, camera, width=WIDTH, height=HEIGHT):
     return rgb, depth, label
 
 
+def add_depth_noise(depth, rng):
+    """Depth image of render_rgbd with the random error of a D435i; invalid pixels (0) stay invalid.
+
+    Intel's formula (Best-Known-Methods for Tuning RealSense D4xx): RMS = distance^2 * subpixel / (focal length * baseline) with
+    0.08 px, 50 mm and the 848 px wide depth image: 0.9 mm at 0.5 m, 3.6 mm at 1 m. The systematic error of a real camera
+    (depth scale, calibration) comes on top; it is not in here.
+    """
+    focal = 848 / 2 / math.tan(math.radians(generate.CAMERA["depth_fov_deg"][0]) / 2)
+    return depth + rng.normal(size=depth.shape).astype(np.float32) * depth ** 2 * (0.08 / (focal * 0.050))
+
+
 # --------------------------------------------------------------------------------------
 # Procedural textures: (h, w, 3) uint8, row 0 at the top
 # --------------------------------------------------------------------------------------

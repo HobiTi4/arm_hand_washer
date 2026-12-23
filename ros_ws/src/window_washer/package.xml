@@ -15,11 +15,13 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
   <exec_depend>window_washer_msgs</exec_depend>
   <exec_depend>window_washer_description</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
-  <!-- mujoco (contact_monitor, mujoco_arm) is a pip package in the image, no rosdep key -->
+  <!-- mujoco (contact_monitor, mujoco_arm, sim_camera) and onnxruntime (perception) are pip packages in the image, no rosdep keys -->
 
   <test_depend>python3-pytest</test_depend>
 

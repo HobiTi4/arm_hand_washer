@@ -40,6 +40,7 @@ TRAJECTORY_ACTION = "/xarm7_traj_controller/follow_joint_trajectory"    # same f
 COLOR_TOPIC = "/camera/camera/color/image_raw"
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"         # 16UC1, mm
 CAMERA_INFO_TOPIC = "/camera/camera/color/camera_info"
+LABEL_TOPIC = "/camera/camera/label/image_raw"  # mono8, sim_camera only: the exact class ids of cv/classes.py ("oracle")
 
 
 def format_state(state, detail=""):
