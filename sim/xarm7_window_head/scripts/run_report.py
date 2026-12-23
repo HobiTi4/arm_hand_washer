@@ -76,6 +76,43 @@ def swept(window, ends, mask):
     return np.array(img)
 
 
+def best_force(true, est):
+    """(source, force, contact threshold): the simulated force if it was recorded, else the estimate, else nothing."""
+    if np.isfinite(true).any():
+        return "simulated", true, CONTACT_TRUE
+    if np.isfinite(est).any():
+        return "estimated", est, CONTACT_EST
+    return None, np.full(len(true), np.nan), np.nan
+
+
+def find_problems(info, n, a):
+    """What a person has to know first, as short sentences."""
+    source, dry, peak, fastest = a["source"], n["dry_run"], n["peak_force"], n["max_tcp_speed"]
+    max_force, max_speed = (info["parameters"].get(k, np.inf) for k in ("max_contact_force", "max_tcp_speed"))
+    problems = []
+    if info["result"] != DONE:
+        problems.append("; ".join([info["result"], *info["reasons"]]))
+    if info["plan"]["press_depth"] is None:
+        problems.append("press_depth of the plan is not in the record, taken from the motion")
+    if not dry and source is None:
+        problems.append("no force data: contact is assumed in the lanes, not measured")
+    touch = a["contact"] & (dry | (a["lane"] < 0))
+    if touch.any() and (dry or source == "simulated"):         # between lanes the estimate is too rough to say this
+        problems.append(f"the blade touched the surface {'in a dry run' if dry else 'between the lanes'}: "
+                        f"{source} force up to {a['force'][touch].max():.0f} N")
+    lost = np.mean(~a["contact"][a["inside"]]) if a["inside"].any() and source and not dry else 0
+    if lost > 0.01:
+        what = "no contact" if source == "simulated" else f"estimated force below {a['threshold']:.0f} N"
+        problems.append(f"{what} in {100 * lost:.0f} % of the lane time")
+    if peak is not None and peak > max_force:
+        problems.append(f"{source} force up to {peak:.0f} N, the limit is {max_force:.0f} N")
+    if fastest > 1.05 * max_speed:
+        problems.append(f"TCP speed up to {1000 * fastest:.0f} mm/s, the limit is {1000 * max_speed:.0f} mm/s")
+    if not n["lanes"]:
+        problems.append("no lane was wiped")
+    return problems
+
+
 def analyse(info, data):
     """(numbers for report.json, arrays for the pictures)"""
     confirmed = [t for t, text in info["events"] if text.startswith(WAIT_CONFIRM)]
@@ -97,11 +134,7 @@ def analyse(info, data):
     lane &= np.abs(rel[:, 2] + press_depth) < LANE_TOL
 
     est = smooth(t, data["force_est"], EST_WINDOW)
-    source, force, threshold = None, np.full(len(t), np.nan), np.nan
-    if np.isfinite(data["force_true"]).any():
-        source, force, threshold = "simulated", data["force_true"], CONTACT_TRUE
-    elif np.isfinite(est).any():
-        source, force, threshold = "estimated", est, CONTACT_EST
+    source, force, threshold = best_force(data["force_true"], est)
     lanes = []
     for k in np.unique(data["lane"][lane]):
         i = np.flatnonzero(lane & (data["lane"] == k))
@@ -129,36 +162,15 @@ def analyse(info, data):
     where = np.isfinite(force) & (near | (source == "simulated"))              # in the air the estimate means nothing
     peak = float(force[where].max()) if where.any() else None
 
-    problems = []
-    if info["result"] != DONE:
-        problems.append("; ".join([info["result"], *info["reasons"]]))
-    if info["plan"]["press_depth"] is None:
-        problems.append("press_depth of the plan is not in the record, taken from the motion")
-    touch = contact & (dry | ~in_state)
-    if touch.any() and (dry or source == "simulated"):         # between lanes the estimate is too rough to say this
-        problems.append(f"the blade touched the surface {'in a dry run' if dry else 'between the lanes'}: "
-                        f"{source} force up to {force[touch].max():.0f} N")
-    if not dry and source is None:
-        problems.append("no force data: contact is assumed in the lanes, not measured")
-    lost = np.mean(~contact[inside]) if inside.any() and source and not dry else 0
-    if lost > 0.01:
-        what = "no contact" if source == "simulated" else f"estimated force below {threshold:.0f} N"
-        problems.append(f"{what} in {100 * lost:.0f} % of the lane time")
-    limit = info["parameters"].get("max_contact_force", np.inf)
-    if peak is not None and peak > limit:
-        problems.append(f"{source} force up to {peak:.0f} N, the limit is {limit:.0f} N")
-    limit = info["parameters"].get("max_tcp_speed", np.inf)
-    if speed.max() > 1.05 * limit:
-        problems.append(f"TCP speed up to {1000 * speed.max():.0f} mm/s, the limit is {1000 * limit:.0f} mm/s")
-    if not lanes:
-        problems.append("no lane was wiped")
     numbers = dict(start=info["start"], result=info["result"], reasons=info["reasons"], dry_run=dry,
                    press_depth=press_depth, duration=float(t[-1] - t[0]), coverage=float((area >= 0).mean()),
                    planned_coverage=info["plan"]["coverage"], plan_notes=info["plan"]["notes"],
                    force=stats, peak_force=peak, closest_blade_distance=closest, max_tcp_speed=float(speed.max()),
-                   max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None, lanes=lanes, problems=problems)
-    return numbers, dict(window=window, t=t, q=data["q"], lane=data["lane"], rel=rel, speed=speed, est=est, force=force,
-                         source=source, wiped=wiped, level=level, area=area)
+                   max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None, lanes=lanes)
+    arrays = dict(window=window, t=t, q=data["q"], lane=data["lane"], rel=rel, speed=speed, est=est, force=force,
+                  source=source, threshold=threshold, wiped=wiped, level=level, area=area, contact=contact, inside=inside)
+    numbers["problems"] = find_problems(info, numbers, arrays)
+    return numbers, arrays
 
 
 def draw_map(ax, n, a):
@@ -344,7 +356,9 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     os.environ.setdefault("MUJOCO_GL", "egl")                  # before anything imports mujoco
-    folder = Path(sys.argv[1])
+    folder = Path(sys.argv[1]).resolve()
+    if not (folder / "run.json").is_file():                    # the report is written into it: nothing but a run folder
+        raise SystemExit(f"run_report: {folder} is not the folder of a recorded run (no run.json)")
     info, data = load_run(folder, TOOL_XML)
     numbers, arrays = analyse(info, data)
     (folder / "report.json").write_text(json.dumps(numbers, indent=1))

@@ -127,3 +127,10 @@ def test_contact_between_the_lanes_is_a_problem_and_not_wiped():
     n, _ = run_report.analyse(info, data)
     assert n["coverage"] == pytest.approx(0.25, abs=0.01)
     assert n["problems"] == ["the blade touched the surface between the lanes: simulated force up to 12 N"]
+
+
+def test_only_a_run_folder_is_accepted(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_report.sys, "argv", ["run_report.py", str(tmp_path)])
+    with pytest.raises(SystemExit, match="not the folder of a recorded run"):
+        run_report.main()
+    assert not list(tmp_path.iterdir())
