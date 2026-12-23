@@ -3,6 +3,32 @@
 State of the arm_hand_washer work on 2026-12-23. The repo's `.claude/CLAUDE.md` (on branch `wave-1`, newest) holds
 the project rules; this file only covers what is in flight. Chat replies to the user are in Ukrainian.
 
+## The plan: stages and waves (everything in simulation, no hardware measurements, CV left out)
+Window pose in sim = the scene's ground truth; on the real arm CV publishes the same message.
+- Stage 0, interface `Window` (pose of the glass centre, size) on `/window` - DONE, PR #12.
+- Wave 1 (parallel after stage 0) - DONE on branch `wave-1`, PR not opened yet:
+  1. window source from SCENE with an optional known error (for the tolerance test),
+  2. stroke generator (pure library, pytest) + reachability check in MuJoCo,
+  3. contact force monitor from joint torques (monitor only, compared with the true force in MuJoCo),
+  4. MoveIt collision scene: frame, sill, glass, stand.
+- Wave 2 (parallel, needs stroke generator 2):
+  5. execute the strokes with `moveit_py` Cartesian paths on fake hardware (uses the scene from 4; check IK
+     continuity between waypoints, not checked yet),
+  6. wiping in MuJoCo: the same TCP poses through simlib.ik + pd_gravity, force plot per stroke (later: replay
+     the MoveIt trajectory so sim and arm run the same motion).
+- Wave 3:
+  7. tolerance test (needs 1 + 6): runs with window errors -> map of the error (mm, deg) at which the force stays
+     in 15-25 N and the rubber stays on the glass; the result is the accuracy requirement for CV,
+  8. scenario + one launch (needs 1, 3, 5): home -> window -> wipe -> home on fake hardware, the monitor logs.
+- Main line: 0 -> 2 -> 5 -> 8; the rest runs beside it. Suggested split: person 1 stages 0/2/5/8, person 2 1/6/7,
+  person 3 stages 3/4.
+- Team topics (for splitting work later): CV, trajectories/planning, contact and force, simulation and model,
+  integration/scenario, hardware and runs on the real arm. Hardware tasks (people at the arm): weigh the tool,
+  confirm the mounting and camera model, payload/TCP in the controller, measure blade stiffness (N/mm).
+- The user wants: each wave fully autonomous (subagents in worktrees are fine), one PR per wave with a picture of
+  every part, system tests that open the simulation, everything tested in sim + unit tests, then reviewers for
+  simplicity and correctness. Ask questions early.
+
 ## Decisions taken in the last session
 - No touch refinement of the glass plane: the plane comes from the camera only (frame around the glass); blade
   compliance absorbs its error. The current-based force estimate is computed and logged as a monitor only, it does
