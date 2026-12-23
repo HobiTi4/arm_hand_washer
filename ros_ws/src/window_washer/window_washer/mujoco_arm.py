@@ -103,9 +103,7 @@ class MujocoArm(Node):
         n = int((now - self.t_done) / dt)
         self.t_done += n * dt
         with self.lock:
-            for _ in range(n):
-                self.sim.step()
-            force, hits = self.sim.surface_force(), self.sim.unexpected_contacts()
+            force, hits = self.sim.run(n), self.sim.unexpected_contacts()
             msg = JointState(name=JOINTS, position=self.sim.q.tolist(), velocity=self.sim.qd.tolist(), effort=self.sim.effort.tolist())
         msg.header.stamp = self.get_clock().now().to_msg()
         self.states.publish(msg)

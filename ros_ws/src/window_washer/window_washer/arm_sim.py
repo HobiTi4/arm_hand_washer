@@ -17,7 +17,8 @@ KP = np.array([8e4, 8e4, 5e4, 5e4, 2e4, 2e4, 5e3])
 KD = np.array([800.0, 800, 500, 500, 200, 200, 50])
 # Contact softness of blade and surface (MuJoCo solref: time constant [s], damping ratio). The blade's 4000 N/m spring
 # already stands for the rubber and the stem; the softer contact of the MJCF would be a second spring in series with it
-# (1 mm of the 5 mm press at 20 N). Stiffer than this chatters.
+# (1 mm of the 5 mm press at 20 N). Stiffer than this chatters; as it is, a light press (< 10 N) loses contact for single
+# steps while sliding, so read the force as a mean over some steps (run).
 CONTACT_SOLREF = (0.01, 1.0)
 # Tolerances of xarm7_controllers.yaml [rad]; it sets none for joint7
 PATH_TOLERANCE = np.array([1.0] * 6 + [np.inf])
@@ -141,10 +142,11 @@ class ArmSim:
     def start(self, t, q, qd=None, qdd=None, elapsed=0.0, path_tolerance=PATH_TOLERANCE, goal_tolerance=GOAL_TOLERANCE,
               goal_time=GOAL_TIME):
         """Follow a trajectory from now on, replacing a running one; returns its Motion. t counts from the start of the
-        trajectory, which was `elapsed` seconds ago. A first point later than t = 0 is reached from the current setpoint."""
-        if t[0] > 0:
+        trajectory, which was `elapsed` seconds ago (negative: still ahead). The first point, if it is still ahead, is
+        reached from the present setpoint."""
+        if t[0] > elapsed:
             before = lambda x, x0: None if x is None else np.vstack([x0, x])
-            t, q, qd, qdd = np.r_[0.0, t], before(q, self.q_des), before(qd, self.qd_des), before(qdd, np.zeros(7))
+            t, q, qd, qdd = np.r_[elapsed, t], before(q, self.q_des), before(qd, self.qd_des), before(qdd, np.zeros(7))
         if self.motion:
             self.motion.result = "replaced by a new trajectory"
         self.motion = Motion(JointPath(t, q, qd, qdd), path_tolerance, goal_tolerance, goal_time, elapsed)
@@ -159,6 +161,14 @@ class ArmSim:
     def _command(self):
         """Setpoint of the servo, with the velocity and the gravity / Coriolis torques fed forward."""
         self.d.ctrl[self.act] = self.q_des + (KD * self.qd_des + self.d.qfrc_bias[self.dadr]) / KP
+
+    def run(self, n):
+        """n physics steps; returns the mean normal force on the surface during them [N]."""
+        total = 0.0
+        for _ in range(n):
+            self.step()
+            total += self.surface_force()
+        return total / n if n else self.surface_force()
 
     def step(self):
         """One physics step, and the end of the motion if it arrived or left its tolerances."""

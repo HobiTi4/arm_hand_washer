@@ -67,6 +67,29 @@ def test_stop_holds_the_present_position():
     assert np.abs(sim.q - q).max() < 5e-3 and np.abs(sim.qd).max() < 1e-3
 
 
+@pytest.mark.parametrize("elapsed, t", [(1.0, [2.0]), (-1.0, [0.0])])
+def test_a_stamped_trajectory_starts_from_the_present_position(elapsed, t):
+    """Started 1 s ago with its only point 1 s ahead, or starting in 1 s with its point: both ramp over 1 s, no jump."""
+    sim, goal = ArmSim(simlib.SCENE_XML, HOME_Q), HOME_Q + 0.2
+    motion, speed = sim.start(t, [goal], elapsed=elapsed), 0.0
+    for _ in range(500):
+        sim.step()
+        speed = max(speed, np.abs(sim.qd).max())
+    assert np.allclose(sim.q, HOME_Q + 0.1, atol=5e-3) and speed < 0.6             # a jump: 3-5 rad/s
+    assert run(sim, motion) == SUCCEEDED and np.allclose(sim.q, goal, atol=0.01)
+
+
+def test_the_force_of_a_light_press_has_no_gaps():
+    """Sliding with ~8 N the contact is off in single 1 ms steps; the mean over 10 ms, which the node publishes, is not."""
+    t, q, qd, on = lane(v_top=0.48, v_bottom=0.40)
+    sim = ArmSim(simlib.SCENE_XML, q[0])
+    sim.m.body("window").pos[0] += 0.003                        # a 2 mm press instead of 5 mm
+    motion = sim.start(t, q, qd)
+    run(sim, motion, until=t[on][0])
+    force = [sim.run(10) for _ in range(int((t[on][-1] - t[on][0]) * 100))]
+    assert 6.0 < min(force) and max(force) < 11.0
+
+
 def test_a_new_trajectory_replaces_the_running_one():
     sim = ArmSim(simlib.SCENE_XML, HOME_Q)
     first = sim.start([1.0], [HOME_Q + 0.2])
@@ -80,6 +103,9 @@ def test_tolerance_violations_end_the_motion():
     sim = ArmSim(simlib.SCENE_XML, HOME_Q)
     jump = HOME_Q + np.array([0, 0, 0, 0, 0, 1.2, 0])          # at once: farther than the path tolerance of 1 rad
     assert run(sim, sim.start([0.0, 1.0], [jump, jump])) == PATH_VIOLATED
+    q = sim.q                                                   # and the arm stays there, it does not go on to the setpoint
+    sim.run(1000)
+    assert np.abs(sim.q - q).max() < 5e-3
     sim = ArmSim(simlib.SCENE_XML, HOME_Q)
     beyond = HOME_Q.copy()
     beyond[1] = sim.m.joint("joint2").range[0] - 0.05           # behind the joint limit: never reached
