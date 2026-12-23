@@ -1,23 +1,20 @@
 """xArm7 + printed squeegee models: they load, the TCP is in place, URDF and MJCF agree."""
 import math
-import sys
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import mujoco
 import numpy as np
 import pytest
 
-SIM = Path(__file__).resolve().parents[1] / "sim" / "xarm7_window_head"
-sys.path.insert(0, str(SIM / "scripts"))
-import generate  # noqa: E402
+import generate
+import simlib
+
+SIM = simlib.SIM
 
 
 def test_scene_working_pose_touches_only_glass():
-    m = mujoco.MjModel.from_xml_path(str(SIM / "mjcf" / "scene_window.xml"))
-    d = mujoco.MjData(m)
-    # pose from render_preview.py: rubber edge on the glass at 1.30 m (in the zero pose the blade hits the stand)
-    d.qpos[:7] = [3.142, 1.624, 0.0, 0.132, 0.0, 0.69, 1.571]
+    m, d = simlib.load_scene()
+    d.qpos[:7] = simlib.WORK_Q       # rubber edge on the glass at 1.30 m (in the zero pose the blade hits the stand)
     mujoco.mj_forward(m, d)
     pairs = {(m.geom(c.geom1).name, m.geom(c.geom2).name) for c in d.contact[:d.ncon]}
     assert all("glass" in p for p in pairs), pairs

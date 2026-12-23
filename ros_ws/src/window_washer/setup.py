@@ -17,5 +17,10 @@ setup(
     description="Window washer nodes and libraries: the window model, wiping, monitoring.",
     license="Proprietary",
     tests_require=["pytest"],
-    entry_points={"console_scripts": []},
+    entry_points={"console_scripts": [
+        # one line per node: "<name> = window_washer.<module>:main",
+        "window_source = window_washer.window_source:main",
+        "contact_monitor = window_washer.contact_monitor:main",
+        "scene_objects = window_washer.scene_objects_node:main",
+    ]},
 )

@@ -46,7 +46,9 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 ## Gotchas
 - Both STLs were exported from one CAD assembly in shared coordinates: the clamp needs no offset (`clamp_shift_stl = 0`) and sits inside the holder fork, not on top of it.
 - The tool rotation on the flange (`TOOL["yaw_deg"]`) does not affect reachability because J7 turns ±360°; it only has to match the real mounting. Reference for `yaw = 0`: the inclined end leans towards the tool I/O connector on the last link.
-- In the xArm7 zero pose the flange points down and the 25 cm blade hits the scene stand; use the working pose from `render_preview.py` for checks.
+- In the xArm7 zero pose the flange points down and the 25 cm blade hits the scene stand; use `simlib.WORK_Q` (blade on the glass at 1.30 m) for checks.
+- The MJCF arm collides through slim proxies and has no self-collisions, so MuJoCo alone misses arm-on-base hits that MoveIt rejects. Reachability / collision checks use `simlib.load_scene(self_collisions=True)` (link meshes, as MoveIt); a MoveIt system test keeps the two in agreement.
+- With the 0.43 m tool the glass must be ~0.75 m from the base axis (`SCENE["glass_x"]`): closer, the wrist hits the base and stand and the glass bottom is out of reach.
 - MuJoCo EGL rendering: one `mujoco.Renderer` per process. Creating several in a row produces garbage frames.
 
 ## Git

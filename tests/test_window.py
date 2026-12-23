@@ -1,25 +1,14 @@
 """The window model (window_washer.window) and the scene's ground-truth window in config/window_sim.yaml."""
-import sys
-from pathlib import Path
-
-import mujoco
 import numpy as np
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.window import Window, matrix_from_quat_xyzw, quat_xyzw_from_matrix  # noqa: E402
-
-WINDOW_SIM = ROOT / "ros_ws" / "src" / "window_washer_description" / "config" / "window_sim.yaml"
-SCENE_XML = ROOT / "sim" / "xarm7_window_head" / "mjcf" / "scene_window.xml"
+import simlib
+from simlib import WINDOW_SIM
+from window_washer.window import Window, matrix_from_quat_xyzw, quat_xyzw_from_matrix
 
 
 @pytest.fixture(scope="module")
 def scene():
-    m = mujoco.MjModel.from_xml_path(str(SCENE_XML))
-    d = mujoco.MjData(m)
-    mujoco.mj_forward(m, d)
-    return m, d
+    return simlib.load_scene()
 
 
 def test_window_sim_matches_the_glass_in_the_scene(scene):
@@ -51,6 +40,31 @@ def test_rotation_is_right_handed():
     R = Window.from_yaml(WINDOW_SIM).rotation
     assert np.allclose(R.T @ R, np.eye(3), atol=1e-6)
     assert np.linalg.det(R) == pytest.approx(1.0, abs=1e-6)
+
+
+R_SIM = matrix_from_quat_xyzw([0.5, -0.5, -0.5, 0.5])                # as in window_sim.yaml
+
+
+@pytest.mark.parametrize("bad", [
+    dict(rotation=R_SIM * [-1, 1, 1]),                                # x the wrong way: left-handed
+    dict(rotation=2 * R_SIM),                                         # scaled
+    dict(rotation=np.full((3, 3), np.nan)),                           # e.g. from a zero quaternion
+    dict(rotation=np.eye(4)),
+    dict(position=np.array([0.75, np.nan, 0.45])),
+    dict(position=np.zeros(2)),
+    dict(width=np.nan), dict(height=np.nan), dict(height=np.inf), dict(width=0.0), dict(height=-1.0),
+])
+def test_impossible_window_raises(bad):
+    good = dict(position=np.array([0.75, 0, 0.45]), rotation=R_SIM, width=0.8, height=1.0)
+    Window(**good)
+    with pytest.raises(ValueError):
+        Window(**{**good, **bad})
+
+
+def test_from_yaml_reads_the_frame(tmp_path):
+    path = tmp_path / "window.yaml"
+    path.write_text("frame_id: camera_link\nposition: [1, 2, 3]\nquat_xyzw: [0, 0, 0, 1]\nwidth: 0.8\nheight: 1.0\n")
+    assert Window.from_yaml(path).frame_id == "camera_link"
 
 
 def test_to_frame_and_corners():
