@@ -45,9 +45,9 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
     `sill_overhang` past the frame on each side. The glass is `glass_thickness` behind its surface (no glass boxes if 0);
     window_glass_limit is the same box PRESS_LIMIT further back. Bars at +-u are named after the sign of u (window x),
     since left and right depend on the side one looks from.
-    The wall reaches WALL_MARGIN past the frame. Its face is `wall_lip` in front of the glass plane; not given, it is
-    where the arm has the least room: around a window flush with the front of the frame. A board covers its wall
-    (one box), which touches the back of the frame.
+    The wall reaches WALL_MARGIN past the frame: four boxes around a window, one box behind a board. Its face is `wall_lip`
+    in front of the glass plane. Not given: flush with the front of a window's frame (the real wall is unknown, and the arm
+    never has to go beside the frame), or touching the back of a board's frame.
     """
     w, h, fw = window.width / 2, window.height / 2, frame_width
 

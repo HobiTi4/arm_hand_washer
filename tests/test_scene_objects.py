@@ -148,6 +148,20 @@ def test_make_scene_defaults_are_the_generated_scenes(tmp_path):
         assert text[0] == text[1]
 
 
+def test_make_scene_places_the_surface_as_asked(tmp_path):
+    """Signs and origin as in window_manual: left (seen from the robot) = +y; yaw > 0 brings the left edge closer, tilt > 0
+    the top edge."""
+    def corners(**kw):
+        w = Window.from_yaml(make_scene(tmp_path, "board", distance=0.8, width=0.6, height=0.5, center_height=0.3, **kw).window)
+        return w.corners()                          # bottom right, bottom left, top left, top right
+
+    assert np.allclose(corners(offset_y=0.1, stand_height=0.7), [[0.8, -0.2, 0.05], [0.8, 0.4, 0.05], [0.8, 0.4, 0.55], [0.8, -0.2, 0.55]])
+    near, far = 0.8 - 0.3 * np.sin(np.radians(10)), 0.8 + 0.3 * np.sin(np.radians(10))
+    assert np.allclose(corners(yaw_deg=10)[:, 0], [far, near, near, far], atol=1e-5)
+    near, far = 0.8 - 0.25 * np.sin(np.radians(10)), 0.8 + 0.25 * np.sin(np.radians(10))
+    assert np.allclose(corners(tilt_deg=10)[:, 0], [far, far, near, near], atol=1e-5)
+
+
 @pytest.mark.parametrize("bad", [dict(kind="door"), dict(width=0), dict(distance=float("nan")), dict(yaw_deg=100),
                                  dict(stand_height=0.0), dict(stand_height=0.1)])
 def test_make_scene_rejects_impossible_scenes(tmp_path, bad):

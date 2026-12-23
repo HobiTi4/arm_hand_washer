@@ -3,13 +3,15 @@ objects in MoveIt's planning scene.
 
 The window objects are replaced on every valid /window message (in the base_link frame), and those that the new kind does
 not have are removed. Once a second the node checks that move_group still has the stand; if not (first start, move_group
-restarted), it sends everything again. The squeegee tool is allowed to touch the glass or the face of the board (the
-blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and link_base to sit on the stand.
+restarted, another scene_file), it sends everything again. The squeegee tool is allowed to touch the glass or the face
+of the board (the blade presses a few mm into it) but not to go deeper than PRESS_LIMIT, and link_base to sit on the
+stand.
 The sizes come from window_washer_description/config/scene_sim.yaml for a window and board_scene.yaml for a board. The
 `scene_file` parameter replaces the file of its kind (a file with a `tray` is a board's) and gives the stand.
 """
 import os
 
+import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Point, Pose, Quaternion
@@ -79,26 +81,27 @@ class SceneObjects(Node):
             self.get_logger().info("waiting for move_group", throttle_duration_sec=5.0)
             return
         req = GetPlanningScene.Request()
-        req.components.components = (PlanningSceneComponents.WORLD_OBJECT_NAMES
+        req.components.components = (PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
                                      | PlanningSceneComponents.ALLOWED_COLLISION_MATRIX)
         self.get_scene.call_async(req).add_done_callback(self.on_scene)
 
     def on_scene(self, future):
-        """No stand in the scene: add it, the floor, the allowed collisions (the ACM is sent whole, so it was read first)
-        and the last window. Otherwise remove what a previous scene_objects process left from another kind of window."""
+        """No stand of our size in the scene: add it, the floor, the allowed collisions (the ACM is sent whole, so it was
+        read first) and the last window. Also remove what a previous scene_objects process left of another kind of window."""
         scene = future.result().scene
-        present = {o.id for o in scene.world.collision_objects}
-        if "stand" in present:
-            wanted = {o.id for o in self.window_objects}
-            old = sorted(i for i in present if i.startswith("window_") and i not in wanted)
-            if wanted and old:
-                self.apply(PlanningScene(), [removal(i) for i in old])
+        present = {o.id: o for o in scene.world.collision_objects}
+        wanted = {o.id for o in self.window_objects}
+        old = [removal(i) for i in sorted(present) if i.startswith("window_") and i not in wanted] if wanted else []
+        stand = present.get("stand")
+        if stand and stand.primitives and np.array_equal(stand.primitives[0].dimensions, self.stand_size):
+            if old:
+                self.apply(PlanningScene(), old)
             return
         acm = scene.allowed_collision_matrix
         allow_collision(acm, self.base_link, "stand")
         allow_collision(acm, self.tool_link, "window_glass")       # not window_glass_limit: that one stops the tool
         below = [collision_object(box(self.stand_size, self.base_link)) for box in (stand_box, floor_box)]
-        self.apply(PlanningScene(allowed_collision_matrix=acm), [*below, *self.window_objects])
+        self.apply(PlanningScene(allowed_collision_matrix=acm), [*below, *self.window_objects, *old])
 
     def on_window(self, msg):
         if msg.header.frame_id != self.base_link:
@@ -124,8 +127,10 @@ class SceneObjects(Node):
         scene.is_diff = scene.robot_state.is_diff = True
         scene.world.collision_objects = objects
         future = self.apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
+        added, removed = ([o.id for o in objects if o.operation == op] for op in (CollisionObject.ADD, CollisionObject.REMOVE))
         future.add_done_callback(lambda f: self.get_logger().info(
-            f"objects {[o.id for o in objects]}: {'ok' if f.result() and f.result().success else 'FAILED'}"))
+            f"objects {added}{f', removed {removed}' if removed else ''}: "
+            f"{'ok' if f.result() and f.result().success else 'FAILED'}"))
 
 
 def main():

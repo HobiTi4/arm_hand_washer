@@ -9,7 +9,7 @@ from moveit_msgs.msg import AllowedCollisionEntry, AllowedCollisionMatrix, Colli
 from moveit_msgs.srv import GetPlanningScene
 from rclpy.task import Future
 
-from window_washer.scene_objects import Box
+from window_washer.scene_objects import Box, stand_box
 from window_washer.scene_objects_node import SceneObjects, allow_collision, collision_object
 from window_washer.window import Window
 from window_washer.window_msg import to_msg
@@ -90,27 +90,32 @@ def test_objects_follow_the_kind_of_the_window(make_node):
     assert len(node.sent) == 2
 
 
-def planning_scene(*names):
+def planning_scene(*names, stand_size=None):
     """The answer of /get_planning_scene as a finished future."""
     future = Future()
     response = GetPlanningScene.Response()
     response.scene.world.collision_objects = [CollisionObject(id=n) for n in names]
+    if stand_size:
+        response.scene.world.collision_objects.append(collision_object(stand_box(stand_size)))
     future.set_result(response)
     return future
 
 
 def test_move_group_gets_everything_once_and_loses_the_leftovers(make_node):
     node = make_node()
-    node.on_scene(planning_scene("stand", "window_sill"))                    # no window yet: keep what is there
+    size = node.stand_size
+    node.on_scene(planning_scene("window_sill", stand_size=size))            # no window yet: keep what is there
     assert node.sent == []
     node.on_window(to_msg(Window(np.array([0.75, 0.0, 0.4]), np.eye(3), 1.2, 0.9, kind="board")))
     board = ids(node.sent.pop())
     node.on_scene(planning_scene())                                          # a new move_group
     assert ids(node.sent.pop()) == board | {"stand", "floor"}
-    node.on_scene(planning_scene("stand", "floor", "somebody_elses", *board))
+    node.on_scene(planning_scene("floor", "somebody_elses", *board, stand_size=size))
     assert node.sent == []
+    node.on_scene(planning_scene("floor", *board, stand_size=[0.3, 0.3, 0.7]))       # from another scene_file
+    assert ids(node.sent.pop()) == board | {"stand", "floor"}
     # another scene_objects process had put a window there before this one started
-    node.on_scene(planning_scene("stand", "floor", "somebody_elses", "window_sill", *board))
+    node.on_scene(planning_scene("floor", "somebody_elses", "window_sill", *board, stand_size=size))
     assert ids(node.sent[0], CollisionObject.REMOVE) == {"window_sill"} and not ids(node.sent[0])
 
 
