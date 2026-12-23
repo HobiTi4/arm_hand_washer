@@ -27,7 +27,7 @@ LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7
 
 class FakeController:
     """Trajectory action + joint states of an arm that stands at 0. `ends`: the goal's final state, None = never ends."""
-    accepts, accept_delay, accepts_cancel, publishes, ends, closing = True, 0.0, True, True, "succeed", False
+    accepts, accept_delay, accepts_cancel, publishes, ends, error, closing = True, 0.0, True, True, "succeed", 0, False
 
     def __init__(self, node):
         self.goals, self.cancelled, self.trajectory = 0, 0, None
@@ -44,7 +44,7 @@ class FakeController:
 
     def on_goal(self, goal):
         time.sleep(self.accept_delay)
-        self.goals, self.trajectory = self.goals + 1, goal.trajectory
+        self.goals, self.goal, self.trajectory = self.goals + 1, goal, goal.trajectory
         return GoalResponse.ACCEPT if self.accepts else GoalResponse.REJECT
 
     def on_cancel(self, _):
@@ -59,7 +59,7 @@ class FakeController:
                 return FollowJointTrajectory.Result()
             time.sleep(0.01)
         getattr(goal, self.ends or "abort")()
-        return FollowJointTrajectory.Result(error_code=0 if self.ends == "succeed" else -4, error_string="path tolerance")
+        return FollowJointTrajectory.Result(error_code=self.error, error_string="tolerance")
 
 
 @pytest.fixture
@@ -102,6 +102,9 @@ def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
     assert np.allclose([p.positions for p in points], LANE.q)
     assert np.allclose([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points], LANE.t)
     assert np.allclose([p.velocities for p in points], np.outer([0, 0.05, 0.05, 0.05, 0], np.ones(7)))
+    # after a freeze of the computer the controller must abort, not jump: 0.3 s of motion + 0.01 rad, start "now"
+    assert np.allclose([x.position for x in controller.goal.path_tolerance], 0.05 * 0.3 + 0.01)
+    assert controller.trajectory.header.stamp.sec == 0
 
 
 def test_rejected_goal(rig):
@@ -113,10 +116,12 @@ def test_rejected_goal(rig):
     arm.run_lane(LANE)
 
 
-def test_goal_aborted_by_the_controller(rig):
+@pytest.mark.parametrize("error, reason", [(FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED, "computer froze.* or the arm is blocked"),
+                                           (FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED, "ended by the controller .*tolerance")])
+def test_goal_aborted_by_the_controller(rig, error, reason):
     controller, arm = rig
-    controller.ends = "abort"
-    fails(arm, "ended by the controller .*path tolerance")
+    controller.ends, controller.error = "abort", error
+    fails(arm, reason)
 
 
 def test_goal_that_never_ends(rig):

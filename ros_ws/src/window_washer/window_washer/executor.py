@@ -42,6 +42,7 @@ from window_washer.scene_objects import Box, load_params, stand_box, window_boxe
 from window_washer.scene_objects_node import collision_object
 from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_transfer
 from window_washer.safety_monitor import read_limits
+from window_washer.stall_guard import path_tolerance
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
@@ -49,7 +50,6 @@ from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 GROUP = "xarm7"                  # MoveIt planning group
 STALE_AFTER = 0.3                # [s] joint states older than this: the arm's position is unknown
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
-PATH_TOLERANCE = 0.1             # [rad] per joint: the controller aborts if the arm is that far from the path (blocked)
 GOAL_TOLERANCE = 0.01            # [rad] per joint at the end of a path
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
@@ -317,9 +317,13 @@ class ArmExecutor:
         off = np.abs(self.current_q() - trajectory.points[0].positions).max()
         if not off <= AT_POSE:
             raise ArmError(f"{what} refused: the arm is {off:.3f} rad away from its first point")
-        tolerances = {f"{kind}_tolerance": [JointTolerance(name=j, position=x) for j in JOINTS]
-                      for kind, x in (("path", PATH_TOLERANCE), ("goal", GOAL_TOLERANCE))}
-        goal = FollowJointTrajectory.Goal(trajectory=trajectory, goal_time_tolerance=DurationMsg(sec=1), **tolerances)
+        # further from the path than this the controller aborts instead of catching up with a jump (see stall_guard)
+        on_path = path_tolerance([_seconds(p.time_from_start) for p in trajectory.points],
+                                 np.array([p.positions for p in trajectory.points]))
+        goal = FollowJointTrajectory.Goal(             # its header.stamp stays 0: starts now, no wall clock involved
+            trajectory=trajectory, goal_time_tolerance=DurationMsg(sec=1),
+            path_tolerance=[JointTolerance(name=j, position=float(x)) for j, x in zip(JOINTS, on_path, strict=True)],
+            goal_tolerance=[JointTolerance(name=j, position=GOAL_TOLERANCE) for j in JOINTS])
         accepted = self._action.send_goal_async(goal)
         # a stop that overtook the goal on its way to the controller found nothing to cancel: cancel again
         accepted.add_done_callback(lambda _: self._stopped is not None and self.stop(self._stopped))
@@ -351,6 +355,8 @@ class ArmExecutor:
         if response.status == GoalStatus.STATUS_CANCELED:  # by safety_monitor; its reason may still be on the way
             time.sleep(0.2)
             self._check_not_stopped(what)
+        if response.result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED:
+            raise ArmError(f"{what}: the arm fell behind its path: the computer froze for a moment, or the arm is blocked")
         if response.status != GoalStatus.STATUS_SUCCEEDED:
             raise ArmError(f"{what}: ended by the controller (status {response.status}, error "
                            f"{response.result.error_code} {response.result.error_string})")
