@@ -163,6 +163,16 @@ def test_make_scene_places_the_surface_as_asked(tmp_path):
     assert np.allclose(corners(tilt_deg=10)[:, 0], [far, far, near, near], atol=1e-5)
 
 
+def test_make_scene_means_the_same_as_the_manual_measurements(tmp_path):
+    """The numbers an operator types into window_manual give the same window as make_scene."""
+    window_filter = pytest.importorskip("window_washer.window_filter", reason="window_manual (PR #20) is not merged yet")
+    size_and_place = dict(distance=0.82, width=0.9, height=0.63, center_height=0.31, yaw_deg=11, tilt_deg=-7)
+    scene = Window.from_yaml(make_scene(tmp_path, "board", offset_y=0.17, stand_height=0.62, **size_and_place).window)
+    manual = window_filter.window_from_measurements("board", offset_left=0.17, **size_and_place)
+    assert (scene.kind, scene.width, scene.height, scene.frame_id) == (manual.kind, manual.width, manual.height, manual.frame_id)
+    assert np.allclose(scene.corners(), manual.corners(), atol=1e-5) and np.allclose(scene.rotation, manual.rotation, atol=1e-5)
+
+
 @pytest.mark.parametrize("bad", [dict(kind="door"), dict(width=0), dict(distance=float("nan")), dict(yaw_deg=100),
                                  dict(stand_height=0.0), dict(stand_height=0.1)])
 def test_make_scene_rejects_impossible_scenes(tmp_path, bad):
