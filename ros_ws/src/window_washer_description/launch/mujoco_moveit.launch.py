@@ -38,12 +38,13 @@ def _moveit(context):
 
 def generate_launch_description():
     scene = os.path.join(get_package_share_directory("window_washer_description"), "mjcf", "scene_window.xml")
+    # window_washer depends on this package, so it is no dependency in package.xml
+    parameters = os.path.join(get_package_share_directory("window_washer"), "config", "poc.yaml")
     return LaunchDescription([
         DeclareLaunchArgument("scene_xml", default_value=scene, description="MuJoCo scene with the arm and the surface"),
         DeclareLaunchArgument("show_rviz", default_value="true"),
-        # window_washer depends on this package, so it is no dependency in package.xml
         Node(package="window_washer", executable="mujoco_arm", output="screen",
-             parameters=[{"scene_xml": LaunchConfiguration("scene_xml")}]),
+             parameters=[parameters, {"scene_xml": LaunchConfiguration("scene_xml")}]),
         OpaqueFunction(function=_moveit),
         *tool.camera_tf_nodes(),
     ])

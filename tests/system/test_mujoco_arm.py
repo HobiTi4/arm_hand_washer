@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 from helpers import start, stop
-from plane_error import lane
-from window_washer.arm_sim import START_Q
+from plane_error import ROS_PKG, lane
 from window_washer.contact_force import JOINTS
-from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, TRAJECTORY_ACTION
+from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, TRAJECTORY_ACTION, WRENCH_TOPIC
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def client(ros):
         c.states.append((time.monotonic(), np.array(msg.position), np.array(msg.velocity), np.array(msg.effort)))
     node.create_subscription(JointState, JOINT_STATES_TOPIC, on_state, 100)
     node.create_subscription(Float64, FORCE_TRUE_TOPIC, lambda m: c.force.append((time.monotonic(), m.data)), 100)
-    node.create_subscription(WrenchStamped, "/contact_wrench_estimate",
+    node.create_subscription(WrenchStamped, WRENCH_TOPIC,
                              lambda m: c.estimate.append((time.monotonic(), m.wrench.force.z)), 100)
 
     def wait(done, timeout):
@@ -74,9 +74,11 @@ def logged(name, out_dir, commands):
 def test_lane_cancel_and_rejection(client, out_dir):
     """The node alone: bad goals are rejected, a lane presses the blade with ~20 N, a cancelled lane stops at once."""
     from action_msgs.msg import GoalStatus
+    from action_msgs.srv import CancelGoal
     c, (t, q, qd, on) = client, lane(v_top=0.48, v_bottom=0.36)
+    cancel_all = c.node.create_client(CancelGoal, TRAJECTORY_ACTION + "/_action/cancel_goal")
     procs = logged("mujoco_arm.log", out_dir, [
-        ["ros2", "run", "window_washer", "mujoco_arm", "--ros-args", "-p", f"initial_q:={q[0].tolist()}"],
+        ["ros2", "run", "window_washer", "mujoco_arm", "--ros-args", "-p", f"home_q:={q[0].tolist()}"],
         ["ros2", "run", "window_washer", "contact_monitor"]])
     try:
         assert c.wait(lambda: c.states and c.estimate and c.action.server_is_ready(), 30.0)
@@ -96,17 +98,18 @@ def test_lane_cancel_and_rejection(client, out_dir):
         print(f"wiping: true {force.mean():.1f} N [{force.min():.1f}, {force.max():.1f}], contact_monitor {estimate.mean():.1f} N,"
               f" /joint_states {rate:.0f} Hz")
         assert 17.0 < force.min() and force.max() < 23.0
-        assert abs(estimate.mean() - force.mean()) < 5.0        # the monitor does not know the friction of moving joints
+        # the estimate is along TCP z, 10 deg off the glass normal: with a part of the friction, ~1 N more
+        assert np.abs(estimate - force.mean()).max() < 2.5
         assert 25 < rate < 110                                  # 100 Hz; less on an overloaded machine
 
-        # back to the start and down again, cancelled while wiping
+        # back to the start and down again, cancelled while wiping as safety_monitor does it: all goals (no id, no time)
         assert c.result(c.send([2.0, 4.0], [q[0], q[0]]), 15.0).status == GoalStatus.STATUS_SUCCEEDED
         handle = c.send(t, q, qd)
         c.wait(lambda: False, 3.5)
         assert np.abs(c.states[-1][2]).max() > 0.02, "the arm should be moving"
-        t0, cancel = time.monotonic(), handle.cancel_goal_async()
+        t0, cancel = time.monotonic(), cancel_all.call_async(CancelGoal.Request())
         res = c.result(handle, 5.0)
-        assert cancel.done() and res.status == GoalStatus.STATUS_CANCELED
+        assert cancel.result().goals_canceling and res.status == GoalStatus.STATUS_CANCELED
         c.wait(lambda: False, 1.0)
         still = next(s for s in c.states if s[0] > t0 and np.abs(s[2]).max() < 1e-2)
         print(f"cancel: still after {still[0] - t0:.2f} s, moved {np.abs(c.states[-1][1] - still[1]).max():.1e} rad since")
@@ -120,18 +123,20 @@ def test_lane_cancel_and_rejection(client, out_dir):
 
 
 def test_moveit_drives_the_simulated_arm(client, out_dir):
-    """mujoco_moveit.launch.py: MoveIt plans from the arm's start pose to the top of a lane and executes it."""
+    """mujoco_moveit.launch.py: MoveIt plans a motion off the glass from the arm's home pose and executes it."""
     from moveit_msgs.action import MoveGroup
     from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
     from rclpy.action import ActionClient
-    c, goal_q = client, lane(v_top=0.48, v_bottom=0.47)[1][0]
+    c = client
+    home_q = np.array(yaml.safe_load((ROS_PKG / "config" / "poc.yaml").read_text())["/**"]["ros__parameters"]["home_q"])
+    goal_q = home_q + [0.3, -0.2, 0.2, 0.2, 0.3, -0.2, 0.5]     # free space all the way
     procs = logged("mujoco_moveit.log", out_dir, [
         ["ros2", "launch", "window_washer_description", "mujoco_moveit.launch.py", "show_rviz:=false"],
         ["ros2", "run", "window_washer", "scene_objects"], ["ros2", "run", "window_washer", "window_source"]])
     try:
         move_group = ActionClient(c.node, MoveGroup, "/move_action")
         assert c.wait(lambda: c.states and move_group.server_is_ready(), 120.0), "the launch did not come up"
-        assert np.allclose(c.states[-1][1], START_Q, atol=2e-3)
+        assert np.allclose(c.states[-1][1], home_q, atol=2e-3)
         c.wait(lambda: False, 3.0)                              # the planning scene gets the window
         goal = MoveGroup.Goal()
         goal.request.group_name = "xarm7"

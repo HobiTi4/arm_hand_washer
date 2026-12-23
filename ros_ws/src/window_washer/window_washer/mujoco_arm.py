@@ -2,7 +2,8 @@
 
 Loads a scene MJCF (parameter `scene_xml`), runs its physics in real time and offers what ros2_control offers for the
 real arm: the FollowJointTrajectory action TRAJECTORY_ACTION and /joint_states (position, velocity, effort, ~100 Hz),
-plus FORCE_TRUE_TOPIC, the normal force on the surface. Goals are accepted, rejected, cancelled and aborted as
+plus FORCE_TRUE_TOPIC, the normal force on the surface. It starts in home_q of config/poc.yaml, so it needs that parameter
+file, as every node (mujoco_moveit.launch.py passes it). Goals are accepted, rejected, cancelled and aborted as
 joint_trajectory_controller does it; after a cancel or an abort the arm holds its position.
 """
 import os
@@ -17,10 +18,11 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64
 
-from window_washer.arm_sim import GOAL_TIME, GOAL_TOLERANCE, GOAL_VIOLATED, PATH_TOLERANCE, PATH_VIOLATED, START_Q, SUCCEEDED, ArmSim
+from window_washer.arm_sim import GOAL_TIME, GOAL_TOLERANCE, GOAL_VIOLATED, PATH_TOLERANCE, PATH_VIOLATED, SUCCEEDED, ArmSim
 from window_washer.contact_force import JOINTS
 from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 
@@ -77,7 +79,7 @@ class MujocoArm(Node):
         super().__init__("mujoco_arm")
         share = get_package_share_directory("window_washer_description")
         scene = self.declare_parameter("scene_xml", os.path.join(share, "mjcf", "scene_window.xml")).value
-        self.sim = ArmSim(scene, self.declare_parameter("initial_q", START_Q.tolist()).value)
+        self.sim = ArmSim(scene, self.declare_parameter("home_q", Parameter.Type.DOUBLE_ARRAY).value)
         self.lock = threading.Lock()                            # of self.sim: the physics and the goals run in threads
         self.states = self.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
         self.force = self.create_publisher(Float64, FORCE_TRUE_TOPIC, 10)

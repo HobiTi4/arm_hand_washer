@@ -10,7 +10,8 @@ import mujoco
 import numpy as np
 import simlib
 
-sys.path.insert(0, str(simlib.SIM.parents[1] / "ros_ws" / "src" / "window_washer"))
+ROS_PKG = simlib.SIM.parents[1] / "ros_ws" / "src" / "window_washer"
+sys.path.insert(0, str(ROS_PKG))
 from window_washer.arm_sim import ArmSim  # noqa: E402
 from window_washer.strokes import DRAG_DEG, tcp_rotation  # noqa: E402
 from window_washer.window import Window  # noqa: E402

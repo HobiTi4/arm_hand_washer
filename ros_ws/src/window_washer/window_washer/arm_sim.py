@@ -19,8 +19,6 @@ KD = np.array([800.0, 800, 500, 500, 200, 200, 50])
 # already stands for the rubber and the stem; the softer contact of the MJCF would be a second spring in series with it
 # (1 mm of the 5 mm press at 20 N). Stiffer than this chatters.
 CONTACT_SOLREF = (0.01, 1.0)
-# Start pose: blade above and 0.25 m in front of the scene's glass, 0.2 m clear of everything, near the lane tops.
-START_Q = np.array([-0.54, -0.72, 0.40, 1.79, -2.15, -0.11, 0.76])
 # Tolerances of xarm7_controllers.yaml [rad]; it sets none for joint7
 PATH_TOLERANCE = np.array([1.0] * 6 + [np.inf])
 GOAL_TOLERANCE = np.array([0.01] * 6 + [np.inf])
@@ -86,9 +84,10 @@ def seven(ids):
 
 
 class ArmSim:
-    """Physics of a scene MJCF with the arm held by the servo. Call step() once per physics step (m.opt.timestep)."""
+    """Physics of a scene MJCF with the arm held by the servo, starting at rest in pose q0 (nothing may touch there).
+    Call step() once per physics step (m.opt.timestep)."""
 
-    def __init__(self, scene_xml, q0=START_Q):
+    def __init__(self, scene_xml, q0):
         self.m = m = mujoco.MjModel.from_xml_path(str(scene_xml))
         self.d = mujoco.MjData(m)
         m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_AUTORESET          # no silent jump to the zero pose

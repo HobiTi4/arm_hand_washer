@@ -2,8 +2,11 @@
 import numpy as np
 import pytest
 import simlib
-from plane_error import LANE_TOP_Q, lane
-from window_washer.arm_sim import GOAL_VIOLATED, PATH_VIOLATED, START_Q, SUCCEEDED, ArmSim, JointPath
+import yaml
+from plane_error import LANE_TOP_Q, ROS_PKG, lane
+from window_washer.arm_sim import GOAL_VIOLATED, PATH_VIOLATED, SUCCEEDED, ArmSim, JointPath
+
+HOME_Q = np.array(yaml.safe_load((ROS_PKG / "config" / "poc.yaml").read_text())["/**"]["ros__parameters"]["home_q"])
 
 
 @pytest.fixture(scope="module")
@@ -52,11 +55,11 @@ def test_a_5_mm_press_gives_20_n_through_the_stiff_servo(press):
 
 
 def test_stop_holds_the_present_position():
-    sim = ArmSim(simlib.SCENE_XML)
-    motion = sim.start([1.0], [START_Q + 0.2])                  # one point: from the present setpoint, linear
+    sim = ArmSim(simlib.SCENE_XML, HOME_Q)
+    motion = sim.start([1.0], [HOME_Q + 0.2])                  # one point: from the present setpoint, linear
     assert run(sim, motion, until=0.5) == ""
     q = sim.q
-    assert np.allclose(q, START_Q + 0.1, atol=5e-3)
+    assert np.allclose(q, HOME_Q + 0.1, atol=5e-3)
     sim.stop("cancelled")
     assert motion.result == "cancelled"
     for _ in range(300):
@@ -65,20 +68,20 @@ def test_stop_holds_the_present_position():
 
 
 def test_a_new_trajectory_replaces_the_running_one():
-    sim = ArmSim(simlib.SCENE_XML)
-    first = sim.start([1.0], [START_Q + 0.2])
+    sim = ArmSim(simlib.SCENE_XML, HOME_Q)
+    first = sim.start([1.0], [HOME_Q + 0.2])
     run(sim, first, until=0.5)
-    second = sim.start([1.0], [START_Q])
+    second = sim.start([1.0], [HOME_Q])
     assert first.result.startswith("replaced") and run(sim, second) == SUCCEEDED
-    assert np.allclose(sim.q, START_Q, atol=0.01)
+    assert np.allclose(sim.q, HOME_Q, atol=0.01)
 
 
 def test_tolerance_violations_end_the_motion():
-    sim = ArmSim(simlib.SCENE_XML)
-    jump = START_Q + np.array([0, 0, 0, 0, 0, 1.2, 0])          # at once: farther than the path tolerance of 1 rad
+    sim = ArmSim(simlib.SCENE_XML, HOME_Q)
+    jump = HOME_Q + np.array([0, 0, 0, 0, 0, 1.2, 0])          # at once: farther than the path tolerance of 1 rad
     assert run(sim, sim.start([0.0, 1.0], [jump, jump])) == PATH_VIOLATED
-    sim = ArmSim(simlib.SCENE_XML)
-    beyond = START_Q.copy()
+    sim = ArmSim(simlib.SCENE_XML, HOME_Q)
+    beyond = HOME_Q.copy()
     beyond[1] = sim.m.joint("joint2").range[0] - 0.05           # behind the joint limit: never reached
     motion = sim.start([2.0], [beyond])
     assert run(sim, motion) == GOAL_VIOLATED and motion.t > 2.5
