@@ -11,6 +11,7 @@ fixture: it skips them unless the workspace is built and sourced, i.e. in the ar
 Pictures a test wants to keep go to ros_ws/log/system_tests/ (gitignored).
 """
 import os
+import secrets
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,8 @@ def ros():
     pytest.importorskip("rclpy")
     pytest.importorskip("window_washer_msgs.msg")
     import rclpy
-    os.environ.setdefault("ROS_DOMAIN_ID", str(100 + os.getpid() % 100))
+    # random, not from the PID: that is the same in every fresh container, and containers share the host network
+    os.environ.setdefault("ROS_DOMAIN_ID", str(1 + secrets.randbelow(100)))
     rclpy.init()
     yield rclpy
     rclpy.try_shutdown()

@@ -1,10 +1,13 @@
-"""The scene_objects node's message helpers and scene_file parameter (needs moveit_msgs: runs under colcon test)."""
+"""The scene_objects node without MoveIt: message helpers, scene_file parameter, which windows it accepts (needs
+moveit_msgs: runs under colcon test)."""
 import numpy as np
 import rclpy
 from moveit_msgs.msg import AllowedCollisionEntry, AllowedCollisionMatrix, CollisionObject
 
 from window_washer.scene_objects import Box
 from window_washer.scene_objects_node import SceneObjects, allow_collision, collision_object
+from window_washer.window import Window
+from window_washer.window_msg import to_msg
 
 
 def test_collision_object_is_the_box():
@@ -38,6 +41,29 @@ def test_sizes_come_from_the_scene_file(tmp_path):
         assert node.stand_size == [0.4, 0.5, 0.9]
         assert node.window_params == dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_thickness=0.004,
                                           sill_depth=0.3, sill_thickness=0.04, sill_overhang=0.1)
+        node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_bad_windows_are_ignored():
+    """NaN sizes and windows in another frame must not replace the valid obstacles, nor stop the node."""
+    rclpy.init()
+    try:
+        node = SceneObjects()
+        sent = []
+        node.apply = lambda scene, objects: sent.append(objects)
+        good = to_msg(Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0))
+        node.on_window(good)
+        assert len(sent) == 1 and node.window_objects == sent[0]
+
+        nan_height, zero_quaternion, camera_frame = (to_msg(Window(np.zeros(3), np.eye(3), 0.8, 1.0)) for _ in range(3))
+        nan_height.height = float("nan")
+        zero_quaternion.pose.orientation.w = 0.0
+        camera_frame.header.frame_id = "camera_link"
+        for bad in (nan_height, zero_quaternion, camera_frame):
+            node.on_window(bad)
+        assert len(sent) == 1 and node.window_objects == sent[0]
         node.destroy_node()
     finally:
         rclpy.try_shutdown()

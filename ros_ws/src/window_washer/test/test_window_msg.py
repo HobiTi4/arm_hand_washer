@@ -11,7 +11,7 @@ def test_round_trip():
     a = np.array([0.2, -0.4, 0.9]) / np.linalg.norm([0.2, -0.4, 0.9])
     K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
     R = np.eye(3) + np.sin(1.1) * K + (1 - np.cos(1.1)) * K @ K
-    win = Window(np.array([0.55, 0.01, 0.45]), R, 0.8, 1.0, "camera_link", "board")
+    win = Window(np.array([0.55, 0.01, 0.45]), R, 0.8, 1.0, "camera_link", "board")   # not the defaults: a lost field shows
     msg = to_msg(win, Time(sec=5, nanosec=7))
     assert msg.header.frame_id == "camera_link" and msg.header.stamp.sec == 5
     back = from_msg(msg)
