@@ -59,4 +59,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends less \
     && rm -rf /var/lib/apt/lists/*
 
 USER dev
+
+# Joint torques of the real arm: upstream reads them from the controller but does not pass them to ros2_control, so
+# /joint_states has no effort and contact_monitor nothing to work with. Only the real hardware class changes, fake hardware
+# stays as it is. `git apply` fails the build if a new XARM_ROS2_COMMIT no longer fits. A separate layer after the heavy ones,
+# so a changed patch rebuilds one package.
+COPY docker/patches /ws/patches
+RUN git -C /ws/src/xarm_ros2 apply -v /ws/patches/xarm_effort_states.patch \
+    && . /opt/ros/jazzy/setup.sh \
+    && cd /ws \
+    && colcon build --symlink-install --packages-select xarm_controller
+
 WORKDIR /project

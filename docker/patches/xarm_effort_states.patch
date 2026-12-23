@@ -1,0 +1,42 @@
+diff --git a/xarm_controller/include/xarm_controller/hardware/uf_robot_system_hardware.h b/xarm_controller/include/xarm_controller/hardware/uf_robot_system_hardware.h
+index 0bc8a8a..ca4c3bc 100644
+--- a/xarm_controller/include/xarm_controller/hardware/uf_robot_system_hardware.h
++++ b/xarm_controller/include/xarm_controller/hardware/uf_robot_system_hardware.h
+@@ -69,6 +69,7 @@ namespace uf_robot_hardware
+         std::vector<double> velocity_cmds_;
+         std::vector<double> position_states_;
+         std::vector<double> velocity_states_;
++        std::vector<double> effort_states_;
+ 
+         bool velocity_control_;
+         bool initialized_;
+diff --git a/xarm_controller/src/hardware/uf_robot_system_hardware.cpp b/xarm_controller/src/hardware/uf_robot_system_hardware.cpp
+index 54e7e8a..13ae298 100644
+--- a/xarm_controller/src/hardware/uf_robot_system_hardware.cpp
++++ b/xarm_controller/src/hardware/uf_robot_system_hardware.cpp
+@@ -182,6 +182,7 @@ namespace uf_robot_hardware
+         
+         position_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+         velocity_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
++        effort_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+         position_cmds_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+         velocity_cmds_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+ 
+@@ -227,6 +228,8 @@ namespace uf_robot_hardware
+                 info_.joints[i].name, hardware_interface::HW_IF_POSITION, &position_states_[i]));
+             state_interfaces.emplace_back(hardware_interface::StateInterface(
+                 info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &velocity_states_[i]));
++            state_interfaces.emplace_back(hardware_interface::StateInterface(
++                info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &effort_states_[i]));
+         }
+ 
+         return state_interfaces;
+@@ -311,7 +314,7 @@ namespace uf_robot_hardware
+             for (int j = 0; j < info_.joints.size(); j++) {
+                 position_states_[j] = joint_state_msg_->position[j];
+                 velocity_states_[j] = joint_state_msg_->velocity[j];
+-                // effort_states_[j] = joint_state_msg_->effort[j];
++                effort_states_[j] = joint_state_msg_->effort[j];
+             }
+             if (!initialized_) {
+                 for (uint i = 0; i < position_states_.size(); i++) {
