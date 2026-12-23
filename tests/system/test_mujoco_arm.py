@@ -122,6 +122,19 @@ def test_lane_cancel_and_rejection(client, out_dir):
     assert "COLLISION" not in (out_dir / "mujoco_arm.log").read_text()
 
 
+def test_the_physics_does_not_depend_on_the_wall_clock(client, out_dir):
+    """With use_sim_time and no /clock the node's clock stands still, the extreme case of a wall clock that steps."""
+    c = client
+    procs = logged("mujoco_arm_clock.log", out_dir, [
+        ["ros2", "run", "window_washer", "mujoco_arm", "--ros-args", "--params-file", str(ROS_PKG / "config" / "poc.yaml"),
+         "-p", "use_sim_time:=true"]])
+    try:
+        assert c.wait(lambda: len(c.states) > 50, 20.0), f"{len(c.states)} joint states"
+    finally:
+        for p in procs:
+            stop(p)
+
+
 def test_moveit_drives_the_simulated_arm(client, out_dir):
     """mujoco_moveit.launch.py: MoveIt plans a motion off the glass from the arm's home pose and executes it."""
     from moveit_msgs.action import MoveGroup

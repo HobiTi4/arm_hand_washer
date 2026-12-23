@@ -16,6 +16,7 @@ from ament_index_python.packages import get_package_share_directory
 from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -84,7 +85,8 @@ class MujocoArm(Node):
         self.states = self.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
         self.force = self.create_publisher(Float64, FORCE_TRUE_TOPIC, 10)
         self.t_done = None                                      # wall time up to which the physics has run
-        self.create_timer(PERIOD, self.tick)
+        # steady clock: a timer on the node's clock stalls when the wall clock steps (WSL corrects it by seconds)
+        self.create_timer(PERIOD, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.server = ActionServer(self, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, goal_callback=self.on_goal,
                                    cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=ReentrantCallbackGroup())
         self.get_logger().info(f"simulated arm in {scene}")
