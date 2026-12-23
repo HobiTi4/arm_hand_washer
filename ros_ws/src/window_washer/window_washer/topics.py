@@ -1,5 +1,6 @@
 """Topic, service and action names shared by the nodes (no ROS imports). /window itself is in window_msg.py."""
 WINDOW_RAW_TOPIC = "/window_raw"            # window_washer_msgs/Window: every perception result, unfiltered
+WINDOW_SEARCH_SERVICE = "/window_gate/search"   # std_srvs/Trigger: forget the found window, search again
 STOP_TOPIC = "/wipe/stop"                   # std_msgs/String, the reason; any node may publish: the arm stops at once
 STATE_TOPIC = "/wipe/state"                 # std_msgs/String, latched: the scenario's current state
 START_SERVICE = "/wipe/start"               # std_srvs/Trigger: the operator confirms the motion after seeing the plan
