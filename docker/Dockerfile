@@ -1,6 +1,8 @@
 # Official multi-arch image (amd64 + arm64); osrf/ros:jazzy-desktop is amd64-only, so the desktop
 # packages (RViz etc.) are installed on top of ros-base instead.
-FROM ros:jazzy-ros-base
+# Two images come from this file: `ros` (tag jazzy: ROS and tools, the repository is mounted, for development) and on top
+# of it `app` (tag app: our workspace built in, runs without the repository, see docker/run.sh).
+FROM ros:jazzy-ros-base AS ros
 
 # UFactory xarm_ros2, pinned to a commit of its jazzy branch (bump deliberately), with all submodules;
 # MoveIt 2 with its Python bindings; the RealSense ROS driver for the depth camera.
@@ -60,3 +62,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends less \
 
 USER dev
 WORKDIR /project
+
+# Nodes find each other on this computer only: a simulation on another laptop in the same network would otherwise
+# publish its /joint_states next to those of the real arm. The arm's controller is reached by TCP/IP, not by ROS discovery.
+ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+
+# The image people run on the arm's computer: packages, scenes, model and launch files of this commit, built in.
+# Same folder layout as the repository (the packages install files from sim/ and cv/).
+FROM ros AS app
+COPY --chown=dev:dev sim /app/sim
+COPY --chown=dev:dev cv /app/cv
+COPY --chown=dev:dev ros_ws/src /app/ros_ws/src
+WORKDIR /app/ros_ws
+RUN . /opt/ros/jazzy/setup.sh && . /ws/install/setup.sh \
+    && colcon build \
+    && echo 'source /app/ros_ws/install/setup.bash' >> /home/dev/.bashrc
+ENTRYPOINT ["bash", "-c", "source /app/ros_ws/install/setup.bash && exec \"$@\"", "app"]
+CMD ["bash"]

@@ -32,9 +32,10 @@ jobs:
       - run: ruff check .
       - run: pytest
 
-  # Build and test the image natively on amd64 and arm64 (Apple Silicon). Same-repo PRs and main also push it by
-  # digest; the publish job then tags it: pr-<number> on a PR, jazzy + the commit on main. The build cache lives in
-  # ghcr.io and is shared by all branches, so main reuses what the PR built.
+  # Build and test the images natively on amd64 and arm64 (Apple Silicon): ros (ROS and tools) and on top of it app (our
+  # workspace built in). Same-repo PRs and main also push them by digest; the publish job then tags them: pr-<number> and
+  # pr-<number>-app on a PR, jazzy and app + the commit on main. The build cache lives in ghcr.io and is shared by all
+  # branches, so main reuses what the PR built.
   ros:
     name: ROS 2 Jazzy image (${{ matrix.arch }})
     strategy:
@@ -60,44 +61,56 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build the ROS image (cached)
+      - name: Build the images (cached)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/Dockerfile
+          target: app             # contains ros; the only layer that a change of our code rebuilds is colcon build
           tags: ${{ env.IMAGE }}:ci
           load: true
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
-      - name: colcon build + test, system tests
+      # the workspace built into the app image is what gets tested; the repository is mounted for tests/system only
+      - name: colcon test, system tests
         run: |
-          docker run --rm -u root -v "$PWD":/project -w /project/ros_ws ${{ env.IMAGE }}:ci bash -c '
-            source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash &&
-            colcon build --event-handlers console_direct+ &&
+          docker run --rm -u root -v "$PWD":/project ${{ env.IMAGE }}:ci bash -c '
             colcon test --event-handlers console_direct+ && colcon test-result --verbose &&
-            source install/setup.bash && cd /project && python3 -m pytest -p no:cacheprovider -v -rs tests/system'
-      # same build, all layers come from the builder's cache; only the push is new
-      - name: Push by digest
-        id: push
+            cd /project && python3 -m pytest -p no:cacheprovider -v -rs tests/system'
+      # same builds, all layers come from the builder's cache; only the push is new
+      - name: Push ros by digest
+        id: push-ros
         if: env.PUSH == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/Dockerfile
+          target: ros
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
-      - name: Save the digest
+      - name: Push app by digest
+        id: push-app
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: app
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
+      - name: Save the digests
         if: env.PUSH == 'true'
         run: |
-          mkdir -p /tmp/digests
-          touch "/tmp/digests/${DIGEST#sha256:}"
+          mkdir -p /tmp/digests/ros /tmp/digests/app
+          touch "/tmp/digests/ros/${ROS#sha256:}" "/tmp/digests/app/${APP#sha256:}"
         env:
-          DIGEST: ${{ steps.push.outputs.digest }}
+          ROS: ${{ steps.push-ros.outputs.digest }}
+          APP: ${{ steps.push-app.outputs.digest }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.PUSH == 'true'
         with:
           name: digest-${{ matrix.arch }}
-          path: /tmp/digests/*
+          path: /tmp/digests
           retention-days: 1
 
   publish:
@@ -120,16 +133,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag the image (pr-<number> on a PR, jazzy + commit on main)
+      - name: Tag the images (pr-<number>[-app] on a PR; jazzy, app and the commit on main)
         working-directory: /tmp/digests
         run: |
+          tag() {     # <folder with one digest per architecture> <tag>...
+            local folder=$1 args=(); shift
+            for t in "$@"; do args+=(-t "$IMAGE:$t"); done
+            for d in "$folder"/*; do args+=("$IMAGE@sha256:${d##*/}"); done
+            docker buildx imagetools create "${args[@]}"
+          }
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tags=(-t "$IMAGE:jazzy" -t "$IMAGE:${GITHUB_SHA::7}")
+            tag ros jazzy "${GITHUB_SHA::7}"
+            tag app app "${GITHUB_SHA::7}-app"
           else
-            tags=(-t "$IMAGE:pr-$PR_NUMBER")
+            tag ros "pr-$PR_NUMBER"
+            tag app "pr-$PR_NUMBER-app"
           fi
-          digests=()
-          for d in *; do digests+=("$IMAGE@sha256:$d"); done
-          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

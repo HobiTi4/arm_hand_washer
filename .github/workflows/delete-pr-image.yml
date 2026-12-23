@@ -1,7 +1,7 @@
 name: Delete PR image
 
-# When a PR is closed or merged, delete its pr-<number> image from ghcr.io (see ci.yml), together with the per-arch
-# images under it that no other tag uses.
+# When a PR is closed or merged, delete its images pr-<number> and pr-<number>-app from ghcr.io (see ci.yml), together with
+# the per-arch images under them that no other tag uses.
 on:
   pull_request:
     types: [closed]
@@ -27,29 +27,32 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       IMAGE: ghcr.io/hobiti4/arm-ros
       VERSIONS: /users/${{ github.repository_owner }}/packages/container/arm-ros/versions
-      TAG: pr-${{ github.event.pull_request.number }}
+      PR: pr-${{ github.event.pull_request.number }}
     steps:
-      - name: Delete the image
+      - name: Delete the images
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          # one line per package version: id, digest, tags
-          gh api --paginate "$VERSIONS" --jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv' > versions.tsv
-          pr_id=$(awk -F'\t' -v t="$TAG" '{ n = split($3, a, ","); for (i = 1; i <= n; i++) if (a[i] == t) print $1 }' versions.tsv)
-          if [ -z "$pr_id" ]; then echo "no $TAG image"; exit 0; fi
-          # the same version can carry several tags (e.g. jazzy if main produced the identical image): keep it then
-          if [ "$(awk -F'\t' -v i="$pr_id" '$1 == i { print $3 }' versions.tsv)" != "$TAG" ]; then
-            echo "$TAG shares its version with other tags, nothing deleted"; exit 0
-          fi
-
           children() { docker buildx imagetools inspect --raw "$IMAGE:$1" | jq -r '.manifests[]?.digest'; }
-          # per-arch images and attestations that another tag (jazzy, a commit, another PR) still points to stay
-          cut -f3 versions.tsv | tr ',' '\n' | grep -v -x -e '' -e "$TAG" | sort -u > other_tags
-          while read -r t; do children "$t"; done < other_tags | sort -u > keep
-          children "$TAG" | sort -u | comm -23 - keep > drop
 
-          while read -r digest; do
-            id=$(awk -F'\t' -v d="$digest" '$2 == d { print $1 }' versions.tsv)
-            if [ -n "$id" ]; then gh api -X DELETE "$VERSIONS/$id" && echo "deleted $digest"; fi
-          done < drop
-          gh api -X DELETE "$VERSIONS/$pr_id" && echo "deleted $TAG"
+          for tag in "$PR" "$PR-app"; do
+            # one line per package version: id, digest, tags
+            gh api --paginate "$VERSIONS" --jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv' > versions.tsv
+            pr_id=$(awk -F'\t' -v t="$tag" '{ n = split($3, a, ","); for (i = 1; i <= n; i++) if (a[i] == t) print $1 }' versions.tsv)
+            if [ -z "$pr_id" ]; then echo "no $tag image"; continue; fi
+            # the same version can carry several tags (e.g. jazzy if main produced the identical image): keep it then
+            if [ "$(awk -F'\t' -v i="$pr_id" '$1 == i { print $3 }' versions.tsv)" != "$tag" ]; then
+              echo "$tag shares its version with other tags, nothing deleted"; continue
+            fi
+
+            # per-arch images and attestations that another tag (jazzy, a commit, another PR) still points to stay
+            cut -f3 versions.tsv | tr ',' '\n' | grep -v -x -e '' -e "$tag" | sort -u > other_tags
+            while read -r t; do children "$t"; done < other_tags | sort -u > keep
+            children "$tag" | sort -u | comm -23 - keep > drop
+
+            while read -r digest; do
+              id=$(awk -F'\t' -v d="$digest" '$2 == d { print $1 }' versions.tsv)
+              if [ -n "$id" ]; then gh api -X DELETE "$VERSIONS/$id" && echo "deleted $digest"; fi
+            done < drop
+            gh api -X DELETE "$VERSIONS/$pr_id" && echo "deleted $tag"
+          done
