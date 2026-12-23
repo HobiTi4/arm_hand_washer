@@ -8,16 +8,16 @@ import pytest
 import simlib
 from make_scene import make_scene
 from simlib import CONFIG
-from window_washer.scene_objects import PRESS_LIMIT, floor_box, load_params, stand_box, window_boxes
+from window_washer.scene_objects import PRESS_LIMIT, STAND_MARGIN, floor_box, load_params, stand_box, window_boxes
 from window_washer.strokes import wipe_strokes
 from window_washer.window import Window
 
 # computed box -> MJCF geom (the MJCF's frame_left is at world +y, i.e. window -x)
 WINDOW_GEOMS = {"window_frame_top": "frame_top", "window_frame_bottom": "frame_bottom", "window_frame_pos_x": "frame_right",
-                "window_frame_neg_x": "frame_left", "window_sill": "sill", "window_glass": "glass", "stand": "stand"}
+                "window_frame_neg_x": "frame_left", "window_sill": "sill", "window_glass": "glass"}
 BOARD_GEOMS = {"window_frame_top": "board_frame_top", "window_frame_bottom": "board_frame_bottom",
                "window_frame_pos_x": "board_frame_right", "window_frame_neg_x": "board_frame_left",
-               "window_tray": "board_frame_tray", "window_wall": "wall", "window_glass": "glass", "stand": "stand"}
+               "window_tray": "board_frame_tray", "window_wall": "wall", "window_glass": "glass"}
 MOVED = dict(distance=0.82, width=0.9, height=0.63, center_height=0.31, offset_y=0.17, yaw_deg=11, tilt_deg=-7, stand_height=0.62)
 SCENES = {   # name -> (kind, make_scene arguments, or None = the generated files)
     "window": ("window", None), "board": ("board", None),
@@ -52,7 +52,7 @@ def geom_corners(m, d, name):
 
 def test_boxes_coincide_with_the_scene_geoms(scene):
     kind, m, d, window, params, stand_size = scene
-    boxes = {b.name: b for b in [*window_boxes(window, **params), stand_box(stand_size)]}
+    boxes = {b.name: b for b in window_boxes(window, **params)}
     geoms = BOARD_GEOMS if kind == "board" else WINDOW_GEOMS
     for name, geom in geoms.items():
         a, b = world_corners(boxes[name], d), geom_corners(m, d, geom)
@@ -61,12 +61,21 @@ def test_boxes_coincide_with_the_scene_geoms(scene):
         assert boxes[name].frame_id == "link_base"
     # every obstacle of the scene has a box; the only boxes without one: the limit behind the glass, the wall around a window
     world = {m.geom(g).name for g in range(m.ngeom) if m.geom_bodyid[g] in (0, m.body("window").id)}
-    assert world == {*geoms.values(), "floor"}
+    assert world == {*geoms.values(), "stand", "floor"}
     extra = boxes.keys() - geoms.keys()
     assert extra - {"window_glass_limit"} == ({f"window_wall_{s}" for s in ("top", "bottom", "pos_x", "neg_x")}
                                               if kind == "window" else set())
     floor = world_corners(floor_box(stand_size), d)
     assert floor[:, 2].max() == pytest.approx(d.geom("floor").xpos[2], abs=1e-9)
+
+
+def test_stand_box_is_the_stand_with_a_margin_on_the_sides_and_on_top(scene):
+    """The lanes end where the wrist meets this box: without the margin 2 mm from the real stand."""
+    _, m, d, _, _, stand_size = scene
+    box, real = world_corners(stand_box(stand_size), d), geom_corners(m, d, "stand")
+    assert STAND_MARGIN >= 0.01
+    assert np.allclose(box.max(axis=0) - real.max(axis=0), STAND_MARGIN, atol=1e-4)
+    assert np.allclose(real.min(axis=0) - box.min(axis=0), [STAND_MARGIN, STAND_MARGIN, 0], atol=1e-4)
 
 
 def test_ground_truth_is_the_face_of_the_glass(scene):

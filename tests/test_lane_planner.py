@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import simlib
+from window_washer import lane_planner
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import RAMP_TIME, PlanningError, _choose, _interpolate, coverage, plan_wipe, speed_profile
+from window_washer.strokes import wipe_strokes
 from window_washer.window import Window
 
 WIN = Window.from_yaml(simlib.WINDOW_SIM)
@@ -100,6 +102,22 @@ def test_final_check_sees_what_lies_between_the_points_of_the_search(arm):
     band = lambda q: not 0.006 < height(arm, q) < 0.014
     with pytest.raises(PlanningError):
         plan(arm, is_valid=band)
+
+
+def test_final_path_is_checked_against_the_joint_limits(arm, monkeypatch):
+    """timed_path on its own: the search already avoids most paths that break a limit."""
+    lane, free = lane_planner._Lane(ONE_LANE, wipe_strokes(ONE_LANE)[0], 0.04), lambda q: True
+    lane.search(arm, free, np.random.default_rng(0))
+    c = lane.candidates[0]
+    assert lane.timed_path(arm, free, c) is not None
+    for limit in ("MAX_JOINT_SPEED", "MAX_JOINT_ACCEL"):                  # one at a time below what the path needs
+        with monkeypatch.context() as patch:
+            patch.setattr(lane_planner, limit, 0.05)
+            assert lane.timed_path(arm, free, c) is None, limit
+    joint = np.argmin((c.q - arm.lower).min(axis=0))
+    lower = arm.lower.copy()
+    lower[joint] = c.q[:, joint].min() - 0.05                             # the path stays inside, but only by 0.05 rad
+    assert lane.timed_path(SimpleNamespace(lower=lower, upper=arm.upper, ik=arm.ik), free, c) is None
 
 
 def test_nothing_reachable_is_an_error_that_says_where_the_window_is(arm):
