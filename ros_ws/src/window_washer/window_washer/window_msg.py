@@ -20,7 +20,7 @@ def to_msg(window, stamp=None):
     x, y, z, w = quat_xyzw_from_matrix(window.rotation)
     msg.pose = Pose(position=Point(x=float(window.position[0]), y=float(window.position[1]), z=float(window.position[2])),
                     orientation=Quaternion(x=float(x), y=float(y), z=float(z), w=float(w)))
-    msg.width, msg.height = float(window.width), float(window.height)
+    msg.width, msg.height, msg.kind = float(window.width), float(window.height), window.kind
     return msg
 
 
@@ -28,4 +28,4 @@ def from_msg(msg):
     """window_washer_msgs/Window -> Window."""
     p, o = msg.pose.position, msg.pose.orientation
     return Window(np.array([p.x, p.y, p.z]), matrix_from_quat_xyzw([o.x, o.y, o.z, o.w]),
-                  msg.width, msg.height, msg.header.frame_id)
+                  msg.width, msg.height, msg.header.frame_id, msg.kind or "window")

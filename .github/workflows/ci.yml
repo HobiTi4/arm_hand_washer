@@ -69,12 +69,13 @@ jobs:
           load: true
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
-      - name: colcon build + test
+      - name: colcon build + test, system tests
         run: |
           docker run --rm -u root -v "$PWD":/project -w /project/ros_ws ${{ env.IMAGE }}:ci bash -c '
             source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash &&
             colcon build --event-handlers console_direct+ &&
-            colcon test --event-handlers console_direct+ && colcon test-result --verbose'
+            colcon test --event-handlers console_direct+ && colcon test-result --verbose &&
+            source install/setup.bash && cd /project && python3 -m pytest -p no:cacheprovider -v -rs tests/system'
       # same build, all layers come from the builder's cache; only the push is new
       - name: Push by digest
         id: push

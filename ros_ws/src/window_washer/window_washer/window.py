@@ -16,6 +16,7 @@ class Window:
     rotation: 3x3, columns x along the width (to the right seen from the robot), y up along the height, z the glass
         normal towards the robot.
     width, height: visible glass [m] along x and y.
+    kind: "window" (glass) or "board" (whiteboard; the "glass" is then the board's face).
 
     Impossible data (NaN, a left-handed or scaled rotation, a size <= 0) raises ValueError: it would otherwise turn
     into plausible-looking poses for a wrong plane.
@@ -25,6 +26,7 @@ class Window:
     width: float
     height: float
     frame_id: str = "link_base"
+    kind: str = "window"
 
     def __post_init__(self):
         R = np.asarray(self.rotation, float)
@@ -58,7 +60,8 @@ class Window:
         with open(path) as f:
             d = yaml.safe_load(f)
         return cls(np.array(d["position"], float), matrix_from_quat_xyzw(d["quat_xyzw"]),
-                   float(d["width"]), float(d["height"]), d.get("frame_id", "link_base"))
+                   float(d["width"]), float(d["height"]), d.get("frame_id", "link_base"),
+                   d.get("kind", "window"))
 
 
 def matrix_from_quat_xyzw(q):
