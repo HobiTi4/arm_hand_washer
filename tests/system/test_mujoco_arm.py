@@ -1,4 +1,5 @@
 """The mujoco_arm node: the trajectory action, /joint_states with effort and the contact force, alone and behind MoveIt."""
+import re
 import subprocess
 import time
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import yaml
 from helpers import start, stop
 from plane_error import ROS_PKG, lane
 from window_washer.contact_force import JOINTS
-from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, TRAJECTORY_ACTION, WRENCH_TOPIC
+from window_washer.topics import FORCE_TRUE_TOPIC, FORCE_ZERO_SERVICE, JOINT_STATES_TOPIC, TRAJECTORY_ACTION, WRENCH_TOPIC
 
 
 @pytest.fixture
@@ -75,17 +76,28 @@ def test_lane_cancel_and_rejection(client, out_dir):
     """The node alone: bad goals are rejected, a lane presses the blade with ~20 N, a cancelled lane stops at once."""
     from action_msgs.msg import GoalStatus
     from action_msgs.srv import CancelGoal
+    from std_srvs.srv import Trigger
     c, (t, q, qd, on) = client, lane(v_top=0.48, v_bottom=0.36)
     cancel_all = c.node.create_client(CancelGoal, TRAJECTORY_ACTION + "/_action/cancel_goal")
+    zero, answers = c.node.create_client(Trigger, FORCE_ZERO_SERVICE), []
+
+    def zeroed():
+        """Ask contact_monitor for its zero (it publishes nothing without one) until it has joint states enough for it."""
+        if zero.service_is_ready() and (not answers or answers[-1].done()):
+            if answers and answers[-1].result().success:
+                return True
+            answers.append(zero.call_async(Trigger.Request()))
+        return False
     procs = logged("mujoco_arm.log", out_dir, [
         ["ros2", "run", "window_washer", "mujoco_arm", "--ros-args", "-p", f"home_q:={q[0].tolist()}"],
         ["ros2", "run", "window_washer", "contact_monitor"]])
     try:
-        assert c.wait(lambda: c.states and c.estimate and c.action.server_is_ready(), 30.0)
+        assert c.wait(lambda: c.states and c.action.server_is_ready() and zeroed() and c.estimate, 30.0)
+        before = float(re.search(r"force was (\S+) N", answers[-1].result().message)[1])
+        assert abs(before) < 1.0, "the efforts look like contact while the arm stands in the air"
         for bad in (dict(t=t, q=q, names=[*JOINTS[:6], "gripper"]), dict(t=[1.0, 1.0], q=q[:2]), dict(t=[], q=[]),
                     dict(t=[1.0], q=[q[0][:6]]), dict(t=[1.0], q=[q[0] * np.nan]), dict(t=[1.0], q=q[:1], qd=np.full((1, 7), 0.1))):
             assert not c.send(**bad).accepted, bad
-        assert max(abs(f) for _, f in c.estimate) < 1.0, "the efforts look like contact while the arm stands in the air"
 
         t0 = time.monotonic()
         res = c.result(c.send(t, q, qd), t[-1] + 10.0)
