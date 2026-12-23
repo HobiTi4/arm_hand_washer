@@ -80,7 +80,7 @@ ros2 run window_washer scene_objects
 
 `window_washer.strokes.wipe_strokes(window, ...)` (лише numpy) перетворює `Window` на смуги протирання. Візерунок — вертикальні смуги, кожна зверху вниз, лезо горизонтально вздовж ширини вікна. Смуги розставлені рівномірно: найменша кількість, за якої проходи леза покривають скло від поля до поля з перекриттям не менше `overlap`. Неможливі дані (скло вужче за лезо + поля тощо) — `ValueError`.
 
-Кожна смуга — список із 4 точок `Waypoint(label, position, rotation)` (поза TCP у `window.frame_id`, `matrix()` дає 4x4):
+Кожна смуга — список із 4 точок `Waypoint(label, position, rotation)` (поза TCP у `window.frame_id`):
 
 | Мітка | Де |
 |---|---|

@@ -3,9 +3,10 @@
 Pure Python + numpy (no ROS). The contact force comes from position control: the TCP goes `press_depth` behind the
 glass surface and the blade compliance turns that into force (4000 N/m: 5 mm ~ 20 N).
 
-TCP frame (tool_tcp, config/tool.yaml): x along the blade, z into the glass. In contact
-TCP z = -window normal, TCP x = -window x, so TCP y = +window y (up). With this choice the flange sits below the
-blade and leads it on the way down, i.e. the blade is dragged like a hand-held squeegee (as simlib.WORK_Q).
+TCP frame (config/tool.yaml; tool_tcp in the MJCF and link_tcp in xarm_ros2 are this same frame): x along the blade,
+z into the glass. In contact TCP z = -window normal, TCP x = -window x, so TCP y = +window y (up). With this choice
+the flange sits below the blade and leads it on the way down, i.e. the blade is dragged like a hand-held squeegee
+(as simlib.WORK_Q).
 `drag_deg` turns the tool about TCP x (right hand): a positive angle tips TCP z towards -window y, the wiping direction.
 """
 from dataclasses import dataclass
@@ -14,7 +15,6 @@ import math
 import numpy as np
 
 BLADE_LENGTH = 0.250      # [m] TOOL["blade_length"] in sim/xarm7_window_head/scripts/generate.py
-LABELS = ("approach", "press_start", "press_end", "retract")
 # Default drag: without it the tool stem hits the window sill in the last ~4 cm of every lane (scene check in
 # tests/system/test_strokes_sim.py).
 DRAG_DEG = 10.0
@@ -34,12 +34,6 @@ class Waypoint:
     def in_contact(self):
         """True for the waypoints where the blade presses on the glass."""
         return self.label.startswith("press")
-
-    def matrix(self):
-        """4x4 homogeneous transform of the pose."""
-        T = np.eye(4)
-        T[:3, :3], T[:3, 3] = self.rotation, self.position
-        return T
 
 
 def lane_offsets(width, blade_length=BLADE_LENGTH, overlap=0.03, edge_margin=0.02):
@@ -70,7 +64,7 @@ def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_
                  edge_margin=0.02, drag_deg=DRAG_DEG):
     """Strokes over `window` (window_washer.window.Window), one per lane, ordered along +window x.
 
-    Each stroke is a list of 4 Waypoints (LABELS): approach (`approach_dist` off the glass, in front of the lane top),
+    Each stroke is a list of 4 Waypoints: approach (`approach_dist` off the glass, in front of the lane top),
     press_start (lane top, `press_depth` behind the surface), press_end (lane bottom, same depth), retract
     (`approach_dist` off the glass at the lane bottom). The TCP and the blade ends stay `edge_margin` inside the glass.
     Poses are in window.frame_id.

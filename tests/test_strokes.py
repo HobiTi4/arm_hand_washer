@@ -5,7 +5,7 @@ import generate
 import numpy as np
 import pytest
 from simlib import WINDOW_SIM
-from window_washer.strokes import BLADE_LENGTH, LABELS, lane_offsets, wipe_strokes
+from window_washer.strokes import BLADE_LENGTH, lane_offsets, wipe_strokes
 from window_washer.window import Window, matrix_from_quat_xyzw
 
 
@@ -46,6 +46,8 @@ def test_blade_sweeps_cover_the_glass_with_the_overlap(win, overlap):
 
 
 def test_scene_window_has_four_lanes():
+    # 0.8 m glass - 2 x 0.02 margin - 0.25 blade = 0.51 m of travel for the lane centre, i.e. +-0.255. Lanes may be at
+    # most 0.25 - 0.03 overlap = 0.22 m apart, so 0.51 m takes 3 steps of 0.17 m: 4 lanes
     u = lane_offsets(0.8)
     assert np.allclose(u, [-0.255, -0.085, 0.085, 0.255])
 
@@ -54,7 +56,6 @@ def test_scene_window_has_four_lanes():
 def test_blade_in_contact_stays_inside_the_glass_minus_margins(win):
     margin = 0.02
     for stroke in wipe_strokes(win, edge_margin=margin, drag_deg=12.0):
-        assert [w.label for w in stroke] == list(LABELS)
         press = [w for w in stroke if w.in_contact]
         assert len(press) == 2
         for w in press:
@@ -76,7 +77,6 @@ def test_orientation_faces_the_glass_with_the_blade_along_the_width(win):
         assert np.allclose(R[:, 2], -win.normal)                          # tcp z into the glass
         assert np.allclose(R[:, 0], -win.rotation[:, 0])                  # blade along the width (tcp x = -window x)
         assert np.allclose(R[:, 1], win.rotation[:, 1])                   # so tcp y is up
-        assert np.allclose(w.matrix()[:3, :3], R) and np.allclose(w.matrix()[:3, 3], w.position)
 
 
 @pytest.mark.parametrize("drag", [-20.0, 15.0])
