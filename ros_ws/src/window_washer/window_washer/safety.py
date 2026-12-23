@@ -10,12 +10,13 @@ kinematics of the arm + tool model. All geometry is in link_base. "Depth" is the
 from collections import deque
 from dataclasses import dataclass
 import math
+import re
 
 import numpy as np
 
 from window_washer.contact_force import JOINTS
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import MOVING_STATES, SEARCHING, parse_state
+from window_washer.topics import LANE, MOVING_STATES, SEARCHING, WAIT_CONFIRM, parse_state
 
 # --- joints
 JOINT_MARGIN = 0.05           # [rad] kept from every joint limit
@@ -34,10 +35,13 @@ DISTANCE_RANGE = (0.3, 1.3)   # [m] from the arm base axis to the surface, along
 MAX_TILT = math.radians(30)   # of the normal from horizontal
 # --- watchdog
 SPEED_WINDOW = 0.1            # [s] the measured speed is the mean over this time
-FORCE_FILTER = 0.1            # [s] time constant of the low-pass on the estimated force
+# The force that counts is the median over this time. A velocity step (a cancel, a path without velocities) makes the
+# ESTIMATE jump by up to 350 N for 1-3 ms, i.e. one sample: the median drops it, a low-pass would let it trip the limit.
+FORCE_FILTER = 0.1            # [s] ...
+FORCE_SAMPLES = 5             # ... and at least so many values, for a low rate
 DEPTH_MARGIN = 0.003          # [m] measured depth allowed beyond max_press_depth
 JOINT_STATES_TIMEOUT = 0.3    # [s]
-FORCE_TIMEOUT = 1.0           # [s] without a force estimate = there is none
+FORCE_TIMEOUT = 0.5           # [s] without a force estimate = there is none
 TICK = 0.05                   # [s] period of Watchdog.on_tick
 
 
@@ -57,8 +61,9 @@ class Limits:
                 raise ValueError(f"limit {name} must be a positive number, not {value}")
 
 
-class ArmKinematics:
-    """Forward kinematics and joint limits of the arm + tool from its MuJoCo model (xarm7_tool.xml, link_base = world)."""
+class SafetyModel:
+    """Forward kinematics and joint limits of the arm + tool from the MuJoCo model (xarm7_tool.xml, link_base = world),
+    on purpose not the planner's."""
 
     def __init__(self, model_path, site="tool_tcp"):
         import mujoco                              # only here: the rest of the module is numpy
@@ -220,7 +225,7 @@ def _check_lane(lane, window, press_depth, limits, kin):
 def check_plan(plan, limits, kin):
     """Problems of a WipePlan as a list of strings; empty = it may be executed.
 
-    limits: Limits; kin: ArmKinematics. Every lane is checked as the controller will run it (joints interpolated
+    limits: Limits; kin: SafetyModel. Every lane is checked as the controller will run it (joints interpolated
     linearly between the samples): numbers and time, joint limits, jumps and speeds, TCP and approach speed, press
     depth of the whole blade, blade inside the surface, path = the lane it claims, start and end off the surface.
     Lanes are counted from 0, as in the state LANE.
@@ -268,8 +273,9 @@ class Watchdog:
     def __init__(self, limits, kin):
         self.limits, self.kin = limits, kin
         self.state = None
+        self.press_depth = None            # of the confirmed plan; None = not known
         self.latest_window = None
-        self.force_time = -math.inf        # when the last force estimate came
+        self._forceless_ticks = math.inf   # since the last force estimate
         self._reset()
 
     @property
@@ -279,7 +285,8 @@ class Watchdog:
     def _reset(self):
         self.alarm = None
         self.window = self.latest_window   # the arm is watched against the surface the run started with
-        self.force = 0.0                   # low-passed estimate [N]
+        self.force = 0.0                   # filtered estimate [N]
+        self._forces = deque()             # (time, estimate) the median is taken of
         self._q = None
         self._silent_ticks = 0
         self._track = deque()              # (stamp, TCP position) of the last SPEED_WINDOW
@@ -290,7 +297,10 @@ class Watchdog:
 
     def on_state(self, text):
         """Text of a STATE_TOPIC message."""
-        was_active, self.state = self.active, parse_state(text)[0]
+        was_active, (self.state, detail) = self.active, parse_state(text)
+        if self.state == WAIT_CONFIRM:
+            depth = re.search(r"press_depth\s*[=:]\s*([-+]?[0-9.]+)", detail)
+            self.press_depth = float(depth[1]) if depth else None
         if self.active != was_active:
             self._reset()
 
@@ -311,9 +321,14 @@ class Watchdog:
         """Estimated normal force [N]; both signs count, a blade that is pulled is as wrong as one that is pressed."""
         if not math.isfinite(force):
             return
-        dt = min(now - self.force_time, FORCE_FILTER / 2)              # one value after a gap does not decide alone
-        self.force_time = now
-        self.force += (1 - math.exp(-dt / FORCE_FILTER)) * (force - self.force)
+        self._forceless_ticks = 0
+        forces = self._forces
+        forces.append((now, force))
+        while len(forces) > FORCE_SAMPLES and now - forces[0][0] > FORCE_FILTER + 1e-6:
+            forces.popleft()
+        if len(forces) < FORCE_SAMPLES:
+            return
+        self.force = float(np.median([f for _, f in forces]))
         if abs(self.force) > self.limits.max_contact_force:
             self.raise_alarm(f"contact force {self.force:.0f} N, limit {self.limits.max_contact_force:.0f} N")
 
@@ -347,9 +362,18 @@ class Watchdog:
         """Call every TICK seconds. The silence is counted in calls, not in time: when this process itself was held up,
         its timer runs before the joint states that waited meanwhile, and they must not count as missing."""
         self._silent_ticks += 1
+        self._forceless_ticks += 1
         if self._silent_ticks > round(JOINT_STATES_TIMEOUT / TICK):
             self.raise_alarm(f"no new joint states for {JOINT_STATES_TIMEOUT} s")
+        if self.state == LANE and self.contact_run and not self.has_force:
+            self.raise_alarm("no force data in a lane that presses on the surface")
 
-    def has_force(self, now):
-        """False = no force estimate arrives: the force limit is not watched."""
-        return now - self.force_time <= FORCE_TIMEOUT
+    @property
+    def contact_run(self):
+        """True if the blade is meant to touch the surface. Also if the press depth is not known: the safe side."""
+        return self.press_depth is None or self.press_depth >= 0
+
+    @property
+    def has_force(self):
+        """False = no force estimate arrives: the force limit is not watched. (Silence never counts as 0 N.)"""
+        return self._forceless_ticks <= round(FORCE_TIMEOUT / TICK)

@@ -133,7 +133,7 @@ ros2 run window_washer scene_objects
 - `check_transfer(t, q, window, limits, kin)` — переїзд між смугами чи додому: ті самі швидкості, уся рука й інструмент за ≥ 1 см перед площиною скла. MoveIt цього не гарантує: він пускає інструмент до 10 мм за поверхню, бо лезо має притискатися.
 
 ```python
-limits, kin = read_limits(node), ArmKinematics(model_path)      # read_limits — із safety_monitor, модель — xarm7_tool.xml
+limits, kin = read_limits(node), SafetyModel(model_path)      # read_limits — із safety_monitor, модель — xarm7_tool.xml
 problems = check_plan(plan, limits, kin)
 ```
 
@@ -141,7 +141,8 @@ problems = check_plan(plan, limits, kin)
 
 | Причина | Межа |
 |---|---|
-| оцінена нормальна сила (фільтр 0.1 с) | `max_contact_force` |
+| оцінена нормальна сила (медіана за 0.1 с) | `max_contact_force` |
+| у смузі з притиском немає оцінки сили | 0.5 с |
 | швидкість TCP (середня за 0.1 с) | `max_tcp_speed` |
 | лезо глибше за скло | `max_press_depth` + 3 мм |
 | немає нових `/joint_states` | 0.3 с; повтор старих значень теж рахується як тиша |
@@ -153,4 +154,4 @@ problems = check_plan(plan, limits, kin)
 ros2 run window_washer safety_monitor --ros-args --params-file $(ros2 pkg prefix --share window_washer)/config/poc.yaml
 ```
 
-Без файлу параметрів вузол не стартує. Якщо оцінки сили немає (вузол `contact_monitor` не запущено або рука не віддає моменти), у лозі буде `NO FORCE DATA`: **силу тоді ніхто не обмежує**. Якщо впав сам `safety_monitor`, за рухом ніхто не стежить: перед стартом перевіряйте, що він працює.
+Без файлу параметрів вузол не стартує. Якщо оцінки сили немає (вузол `contact_monitor` не запущено або рука не віддає моменти), у лозі буде `NO FORCE DATA`: **силу тоді ніхто не обмежує**. У сухому прогоні це лише попередження, а смугу з притиском (`press_depth` ≥ 0 або невідомий у стані `WAIT_CONFIRM`) сторож зупинить. Якщо впав сам `safety_monitor`, за рухом ніхто не стежить: перед стартом перевіряйте, що він працює.

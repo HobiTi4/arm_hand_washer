@@ -28,7 +28,7 @@ from std_msgs.msg import String
 from window_washer_msgs.msg import Window as WindowMsg
 
 from window_washer.contact_force import JOINTS
-from window_washer.safety import TICK, ArmKinematics, Limits, Watchdog
+from window_washer.safety import TICK, Limits, SafetyModel, Watchdog
 from window_washer.topics import JOINT_STATES_TOPIC, STATE_TOPIC, STOP_TOPIC, TRAJECTORY_ACTION, WRENCH_TOPIC
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
@@ -54,7 +54,7 @@ class SafetyMonitor(Node):
         super().__init__("safety_monitor")
         share = get_package_share_directory("window_washer_description")
         model_path = self.declare_parameter("model_path", os.path.join(share, "mjcf", "xarm7_tool.xml")).value
-        self.dog = Watchdog(read_limits(self), ArmKinematics(model_path))
+        self.dog = Watchdog(read_limits(self), SafetyModel(model_path))
         self.started, self.sent, self.sent_time = time.monotonic(), None, 0.0
         self.stop_pub = self.create_publisher(String, STOP_TOPIC, 10)
         self.cancel_client = self.create_client(CancelGoal, TRAJECTORY_ACTION + "/_action/cancel_goal")
@@ -96,8 +96,9 @@ class SafetyMonitor(Node):
             return
         self.sent = None
         self.get_logger().info(f"{'watching' if self.dog.active else 'not watching'} (state '{msg.data}')")
-        if self.dog.active and not self.dog.has_force(time.monotonic()):
-            self.get_logger().error("THE ARM STARTS WITHOUT FORCE DATA: the contact force is NOT limited")
+        if self.dog.active and not self.dog.has_force:
+            self.get_logger().error("THE ARM STARTS WITHOUT FORCE DATA: the contact force is NOT limited"
+                                    f"{', a lane with contact will be stopped' if self.dog.contact_run else ' (dry run)'}")
         if self.dog.active and self.dog.window is None:
             self.get_logger().error(f"no {WINDOW_TOPIC} yet: the press depth is NOT watched until it comes")
 
@@ -125,10 +126,9 @@ class SafetyMonitor(Node):
     def on_tick(self):
         self.dog.on_tick()
         self.act()
-        now = time.monotonic()
-        if now - self.started < STARTUP:
+        if time.monotonic() - self.started < STARTUP:
             return
-        if not self.dog.has_force(now):
+        if not self.dog.has_force:
             self.get_logger().error(f"NO FORCE DATA on {WRENCH_TOPIC}: the contact force is NOT limited. Is contact_monitor running "
                                     "and does the arm report joint torques (effort in /joint_states)?", throttle_duration_sec=30.0)
         if self.dog.state is None:

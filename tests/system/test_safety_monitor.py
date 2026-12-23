@@ -41,6 +41,7 @@ def arm(ros):
                        and self.states.get_subscription_count() and self.node.count_publishers(STOP_TOPIC)):
                 assert time.monotonic() < end and self.proc.poll() is None, "safety_monitor did not start"
                 self.spin(0.05)
+            self.confirm(-0.05)
 
         def spin(self, seconds):
             end = time.monotonic() + seconds
@@ -49,6 +50,10 @@ def arm(ros):
 
         def state(self, name):
             self.states.publish(String(data=name))
+
+        def confirm(self, press_depth):
+            self.state(f"WAIT_CONFIRM: press_depth={press_depth:.4f} coverage=0.900 notes=")
+            self.spin(0.3)
 
         def window(self, closer):
             self.windows.publish(to_msg(replace(WINDOW, position=WINDOW.position - [closer, 0, 0])))
@@ -136,13 +141,20 @@ def test_clean_run_then_every_fault(arm):
     assert "does not replace the emergency stop" in log and "CANNOT STOP THE ARM: no action server" in log
 
 
-def test_missing_force_data_is_logged_loudly(arm):
+def test_missing_force_data(arm):
+    """Loud in the log; a dry run goes on, a lane with contact is stopped."""
     lane = make_lane(-0.255, v_bottom=0.45)
     arm.state("LANE: 0")
     arm.follow(lane, 6.0, speed=0.5, force=None)
+    assert arm.stops == []
+    arm.state("DONE")
+    arm.confirm(0.005)
+    arm.state("LANE: 0")
+    arm.follow(lane, 1.0, speed=0.5, force=None, until_stop=True)
+    arm.spin(0.1)
+    assert "no force data in a lane that presses" in arm.stops[0][1]
     log = arm.log()
     assert "THE ARM STARTS WITHOUT FORCE DATA" in log and "NO FORCE DATA on /contact_wrench_estimate" in log
-    assert arm.stops == []
 
 
 def test_no_limits_no_monitor(ros):

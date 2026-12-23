@@ -8,14 +8,14 @@ import simlib
 import yaml
 from example_lanes import PRESS_STARTS, VIAS, WINDOW, make_lane, make_plan, make_transfer
 from window_washer import safety, topics
-from window_washer.safety import ArmKinematics, Limits, Watchdog, check_plan, check_transfer, check_window
+from window_washer.safety import Limits, SafetyModel, Watchdog, check_plan, check_transfer, check_window
 from window_washer.topics import LANE, TRANSFER, format_state
 from window_washer.window import matrix_from_quat_xyzw
 
 POC = Path(__file__).resolve().parents[1] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 PARAMS = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]
 LIMITS = Limits(**{name: PARAMS[name] for name in Limits.__dataclass_fields__})
-KIN = ArmKinematics(simlib.TOOL_XML)
+KIN = SafetyModel(simlib.TOOL_XML)
 
 
 @pytest.fixture(scope="module")
@@ -155,6 +155,7 @@ class Run:
     def __init__(self, state="LANE: 0", window=WINDOW, rate=100.0):
         self.dog, self.now, self.dt, self.next_tick = Watchdog(LIMITS, KIN), 100.0, 1 / rate, 0.0
         self.dog.on_window(window)
+        self.dog.on_state("WAIT_CONFIRM: press_depth=-0.0500")                # tests with contact say so
         self.dog.on_state(state)
 
     @property
@@ -184,7 +185,7 @@ class Run:
 @pytest.mark.parametrize("rate", [100.0, 25.0])
 def test_clean_run_raises_no_alarm(plan, rate):
     """Three pressed lanes and the transfers between them at the default speeds, with sensor noise."""
-    rng, run = np.random.default_rng(0), Run("WAIT_CONFIRM: ok?", rate=rate)
+    rng, run = np.random.default_rng(0), Run("WAIT_CONFIRM: press_depth=0.0050 coverage=0.700 notes=", rate=rate)
     for i, lane in enumerate(plan.lanes):
         run.dog.on_state(format_state(LANE, i))
         on = lane.t[lane.wiping]
@@ -204,17 +205,30 @@ def off_glass():
 
 def test_force_alarm():
     run = Run()
-    for f, n in ((20, 100), (150, 1), (20, 100), (34, 200)):                 # one bad sample and a force below the limit
-        for _ in range(n):
-            assert run.step(off_glass(), f) is None
-    start = run.now
-    while not run.step(off_glass(), 60.0):
-        pass
-    assert run.now - start < 0.1 and "contact force 3" in run.alarm
+    for _ in range(200):
+        assert run.step(off_glass(), 34.0) is None                           # below the limit
     pulled = Run()
     for _ in range(100):
         pulled.step(off_glass(), -60.0)
-    assert "contact force -" in pulled.alarm
+    assert "contact force -60 N, limit 35 N" in pulled.alarm
+
+
+@pytest.mark.parametrize("rate, longest", [(150.0, 0.08), (100.0, 0.08), (25.0, 0.17)])
+def test_force_spikes_are_ignored_and_an_overload_is_not(rate, longest):
+    """The estimate as recorded on the simulated servo: 20 N with 5 N of noise, and for one sample up to +-350 N when a
+    trajectory without velocities changes its speed or a motion is cancelled. Then a real overload of 60 N."""
+    rng, took = np.random.default_rng(0), []
+    for _ in range(30):
+        run = Run(rate=rate)
+        for k in range(int(4 * rate)):
+            spike = rng.choice([-350, -200, 130, 150]) if k % int(0.5 * rate) == 0 else 0.0
+            assert run.step(off_glass(), 20.0 + rng.normal(0, 5) + spike) is None
+        start = run.now
+        while not run.step(off_glass(), 60.0 + rng.normal(0, 5)):
+            pass
+        took.append(run.now - start)
+    print(f"{rate:.0f} Hz: a 60 N overload is reported after {np.mean(took):.3f} s, at most {max(took):.3f} s")
+    assert "contact force" in run.alarm and max(took) < longest
 
 
 def test_alarm_stays_until_the_run_has_stopped():
@@ -235,15 +249,21 @@ def test_alarm_stays_until_the_run_has_stopped():
     assert "contact force" in run.alarm
 
 
-def test_force_data_missing_or_nan():
-    run = Run()
-    assert not run.dog.has_force(run.now)
-    run.step(off_glass(), float("nan"))
-    assert not run.dog.has_force(run.now) and np.isfinite(run.dog.force)
-    run.step(off_glass(), 0.0)
-    assert run.dog.has_force(run.now) and not run.dog.has_force(run.now + 1.5)
-    run.dog.on_force(run.now + 5.0, 80.0)                                    # the first value after a gap may be a bad one
-    assert run.alarm is None
+def test_no_force_data_stops_a_lane_with_contact_only():
+    def alarm(confirm, state, seconds_of_force, bad=None):
+        run = Run(confirm)
+        run.dog.on_state(state)
+        for i in range(300):
+            run.step(off_glass(), 0.0 if run.now < 100 + seconds_of_force else bad)
+        return run.alarm
+
+    contact, dry = "WAIT_CONFIRM: press_depth=0.0050 coverage=0.950 notes=", "WAIT_CONFIRM: press_depth=-0.0500 coverage=0.873 notes="
+    assert alarm(contact, "LANE: 0", 3) is None
+    for seconds, bad in ((0, None), (1, None), (1, float("nan"))):           # never came, stops, turns into NaN
+        assert "no force data" in alarm(contact, "LANE: 0", seconds, bad)
+        assert "no force data" in alarm("WAIT_CONFIRM", "LANE: 0", seconds, bad)          # unknown depth: the safe side
+        assert alarm(dry, "LANE: 0", seconds, bad) is None
+        assert alarm(contact, "TRANSFER", seconds, bad) is None
 
 
 def test_silence_alarm():
