@@ -1,0 +1,344 @@
+"""window_washer.safety: a good plan and a clean run pass, every single fault is caught with its own reason."""
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+import simlib
+import yaml
+from example_lanes import PRESS_STARTS, VIAS, WINDOW, make_lane, make_plan, make_transfer
+from window_washer import safety, topics
+from window_washer.safety import ArmKinematics, Limits, Watchdog, check_plan, check_transfer, check_window
+from window_washer.topics import LANE, TRANSFER, format_state
+from window_washer.window import matrix_from_quat_xyzw
+
+POC = Path(__file__).resolve().parents[1] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
+PARAMS = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]
+LIMITS = Limits(**{name: PARAMS[name] for name in Limits.__dataclass_fields__})
+KIN = ArmKinematics(simlib.TOOL_XML)
+
+
+@pytest.fixture(scope="module")
+def plan():
+    return make_plan(0.005)
+
+
+def turned(window, axis, deg):
+    """The window turned about one of its own axes."""
+    q = np.r_[np.sin(np.radians(deg) / 2) * np.eye(3)[axis], np.cos(np.radians(deg) / 2)]
+    return replace(window, rotation=window.rotation @ matrix_from_quat_xyzw(q))
+
+
+# ---------------------------------------------------------------------------------------------------- check_window
+def test_scene_window_is_plausible():
+    assert check_window(WINDOW) == []
+    assert check_window(turned(turned(WINDOW, 0, 10), 1, 15)) == []
+
+
+@pytest.mark.parametrize("window, reason", [
+    (replace(WINDOW, width=0.1), "width"), (replace(WINDOW, height=5.0), "height"),
+    (replace(WINDOW, position=np.array([2.0, 0, 0.45])), "from the arm axis"),
+    (replace(WINDOW, position=np.array([0.1, 0, 0.45])), "from the arm axis"),
+    (turned(WINDOW, 1, 180), "normal does not point towards the robot"),
+    (turned(WINDOW, 0, 45), "tilted by 45 deg"),
+    (replace(WINDOW, frame_id="camera_link"), "not in link_base")])
+def test_implausible_window(window, reason, plan):
+    problems = check_window(window)
+    assert len(problems) == 1 and reason in problems[0]
+    assert check_plan(replace(plan, window=window), LIMITS, KIN) == problems
+
+
+# ------------------------------------------------------------------------------------------------------ check_plan
+@pytest.mark.parametrize("press_depth", [0.005, 0.0, -0.05])
+def test_good_plans_pass(press_depth):
+    assert check_plan(make_plan(press_depth), LIMITS, KIN) == []
+
+
+def edit(lane, **changes):
+    """The lane with changed arrays: name=function(copy of the array)."""
+    new = {}
+    for name, change in changes.items():
+        a = np.array(getattr(lane, name))
+        b = change(a)
+        new[name] = a if b is None else b
+    return replace(lane, **new)
+
+
+def keep(lane, index):
+    return replace(lane, t=lane.t[index] - lane.t[index][0], q=lane.q[index], wiping=lane.wiping[index])
+
+
+def nan_at(i):
+    def change(a):
+        a[i] = np.nan
+    return change
+
+
+def swap_time(t):
+    t[100], t[101] = t[101], t[100]
+
+
+@pytest.mark.parametrize("fault, reason", [
+    (lambda ln: edit(ln, q=lambda q: q + 2 * np.pi * np.eye(7)[6]), "joint7 at 8."),              # same TCP, one turn off
+    (lambda ln: keep(ln, np.r_[:150, 180:len(ln.t)]), "jumps by"),
+    (lambda ln: edit(ln, t=lambda t: t / 3), "rad/s"),
+    (lambda ln: make_lane(ln.u, speed=0.055), "is faster than 0.05 m/s"),
+    (lambda ln: make_lane(ln.u, approach_speed=0.03), "towards the surface at 0.03"),
+    (lambda ln: make_lane(ln.u, press_depth=0.0065), "blade 6.5 mm behind the surface"),
+    (lambda ln: edit(ln, q=nan_at((40, 2))), "not finite"), (lambda ln: edit(ln, t=nan_at(-1)), "not finite"),
+    (lambda ln: edit(ln, t=swap_time), "time does not increase"), (lambda ln: edit(ln, t=lambda t: t + 1), "time does not increase"),
+    (lambda ln: edit(ln, q=lambda q: q[:-1]), "are not (n,) and (n, 7)"), (lambda ln: keep(ln, slice(0, 1)), "are not (n,) and (n, 7)"),
+    (lambda ln: keep(ln, slice(12, None)), "the start is not 10 mm off"),
+    (lambda ln: edit(ln, wiping=lambda w: ~w), "wiping is not one stretch"),
+    (lambda ln: edit(ln, wiping=lambda w: w[1:]), "wiping is not one bool per sample"),
+    (lambda ln: replace(ln, u=ln.u + 0.02), "20 mm off the lane"), (lambda ln: replace(ln, v_bottom=-0.45), "30 mm off the lane"),
+    (lambda ln: replace(ln, u=np.nan), "off the lane")])
+def test_every_fault_of_a_lane_is_found(plan, fault, reason):
+    bad = replace(plan, lanes=(plan.lanes[0], fault(plan.lanes[1]), plan.lanes[2]))
+    problems = check_plan(bad, LIMITS, KIN)
+    assert any(p.startswith("lane 2: ") and reason in p for p in problems), problems
+    assert all(p.startswith("lane 2: ") for p in problems)
+
+
+def test_faults_of_the_whole_plan(plan):
+    reasons = lambda **changes: " | ".join(check_plan(replace(plan, **changes), LIMITS, KIN))
+    assert "no lanes" in reasons(lanes=())
+    assert "press depth 9.0 mm is more than 6.0 mm" in reasons(press_depth=0.009)
+    assert "press depth" in reasons(press_depth=float("nan"))
+    assert "5.0 mm behind the surface" in reasons(press_depth=-0.05)                # a dry run that would press
+    assert "mm over the edge" in reasons(window=replace(WINDOW, width=0.7))         # the lane sticks out at the side
+    assert "mm over the edge" in reasons(window=replace(WINDOW, height=0.9))        # ... and at top and bottom
+    assert "behind the surface" in reasons(window=turned(WINDOW, 1, 2))             # one end of the blade digs in
+    assert "arm or the tool holder" in reasons(window=replace(WINDOW, position=WINDOW.position - [0.03, 0, 0]))
+
+
+def test_path_between_the_samples_is_checked(plan, monkeypatch):
+    """6 cm between samples: every sample is right, but the joints interpolated between them go 3 mm deeper."""
+    monkeypatch.setattr(safety, "MAX_JOINT_STEP", 1.0)
+    lane = plan.lanes[1]
+    on = np.flatnonzero(lane.wiping)
+    coarse = keep(lane, np.r_[:on[0] + 1, on[0] + 16:on[-1]:16, on[-1]:len(lane.t)])
+    tcp, blade, _ = KIN.path(coarse.q)
+    assert safety.blade_depth(WINDOW, tcp, blade).max() < 0.0051
+    assert "blade 7.9 mm behind the surface" in " ".join(check_plan(replace(plan, lanes=(coarse,)), LIMITS, KIN))
+
+
+# -------------------------------------------------------------------------------------------------- check_transfer
+def legs(plan, i):
+    """The two transfers from lane i to lane i + 1, around the glass."""
+    a, b = plan.lanes[i:i + 2]
+    via = np.array(VIAS[a.u, b.u])
+    return make_transfer(a.q[-1], via), make_transfer(via, b.q[0])
+
+
+def test_transfers(plan):
+    for i in (0, 1):
+        for t, q in legs(plan, i):
+            assert check_transfer(t, q, WINDOW, LIMITS, KIN) == []
+    t, q = legs(plan, 0)[0]
+    problems = lambda t, q: " | ".join(check_transfer(t, q, WINDOW, LIMITS, KIN))
+    assert "is faster than 0.05 m/s" in problems(t / 1.3, q)
+    turn = np.repeat(q[:1], 11, axis=0)
+    turn[:, 6] += np.linspace(0, 1, 11)                                      # the blade turns about the flange axis ...
+    assert "joint7 at 1.00 rad/s" in problems(np.linspace(0, 1, 11), turn)
+    # Straight in the joints from lane to lane the tool goes through the glass
+    through = problems(*make_transfer(plan.lanes[0].q[-1], plan.lanes[1].q[0]))
+    assert "the blade is 287 mm behind the surface" in through and "tool holder is 245 mm behind" in through
+    q[3, 3] = np.nan
+    assert problems(t, q) == "not finite"
+
+
+# -------------------------------------------------------------------------------------------------------- Watchdog
+class Run:
+    """Feeds a Watchdog like the node does, on a simulated clock."""
+
+    def __init__(self, state="LANE: 0", window=WINDOW, rate=100.0):
+        self.dog, self.now, self.dt, self.next_tick = Watchdog(LIMITS, KIN), 100.0, 1 / rate, 0.0
+        self.dog.on_window(window)
+        self.dog.on_state(state)
+
+    @property
+    def alarm(self):
+        return self.dog.alarm
+
+    def step(self, q=None, force=None, qd=None, stamp=None):
+        self.now += self.dt
+        if q is not None:
+            self.dog.on_joints(self.now if stamp is None else stamp, q, qd)
+        if force is not None:
+            self.dog.on_force(self.now, force)
+        if self.now >= self.next_tick:
+            self.dog.on_tick()
+            self.next_tick = self.now + safety.TICK
+        return self.alarm
+
+    def follow(self, t, q, force=lambda s: 0.0, speed=1.0, noise=None):
+        """The joint path t, q as the arm would report it, until its end or an alarm."""
+        for s in np.arange(0, t[-1] / speed, self.dt) * speed:
+            x = np.array([np.interp(s, t, qj) for qj in q.T])
+            if self.step(x if noise is None else x + noise.normal(0, 1e-4, 7), force(s)):
+                break
+        return self.alarm
+
+
+@pytest.mark.parametrize("rate", [100.0, 25.0])
+def test_clean_run_raises_no_alarm(plan, rate):
+    """Three pressed lanes and the transfers between them at the default speeds, with sensor noise."""
+    rng, run = np.random.default_rng(0), Run("WAIT_CONFIRM: ok?", rate=rate)
+    for i, lane in enumerate(plan.lanes):
+        run.dog.on_state(format_state(LANE, i))
+        on = lane.t[lane.wiping]
+        assert run.follow(lane.t, lane.q, lambda s, on=on: (20.0 if on[0] < s < on[-1] else 0.0) + rng.normal(0, 5), noise=rng) is None
+        run.dog.on_state(TRANSFER)
+        if i < 2:
+            for t, q in legs(plan, i):
+                run.dog.on_window(replace(WINDOW, position=WINDOW.position + rng.normal(0, 0.001, 3)))
+                assert run.follow(t, q, lambda s: rng.normal(0, 5), noise=rng) is None
+    assert run.now > 100 + 300                         # five minutes of motion
+
+
+def off_glass():
+    """The approach pose of a lane, 2 cm off the glass."""
+    return np.array(PRESS_STARTS[-0.255])
+
+
+def test_force_alarm():
+    run = Run()
+    for f, n in ((20, 100), (150, 1), (20, 100), (34, 200)):                 # one bad sample and a force below the limit
+        for _ in range(n):
+            assert run.step(off_glass(), f) is None
+    start = run.now
+    while not run.step(off_glass(), 60.0):
+        pass
+    assert run.now - start < 0.1 and "contact force 3" in run.alarm
+    pulled = Run()
+    for _ in range(100):
+        pulled.step(off_glass(), -60.0)
+    assert "contact force -" in pulled.alarm
+
+
+def test_alarm_stays_until_the_run_has_stopped():
+    run = Run()
+    run.dog.raise_alarm("first")
+    for state in ("LANE: 0", "TRANSFER"):                                    # nobody reacts, the cause is gone
+        run.dog.on_state(state)
+        for _ in range(300):
+            run.step(off_glass(), 0.0)
+        run.dog.raise_alarm("second")
+        assert run.alarm == "first"
+    run.dog.on_state("STOPPED: first")
+    assert run.alarm is None
+    run.dog.on_state("TRANSFER")                                             # a new run starts clean, and is watched again
+    assert run.alarm is None and run.dog.force == 0.0
+    for _ in range(60):
+        run.step(off_glass(), 100.0)
+    assert "contact force" in run.alarm
+
+
+def test_force_data_missing_or_nan():
+    run = Run()
+    assert not run.dog.has_force(run.now)
+    run.step(off_glass(), float("nan"))
+    assert not run.dog.has_force(run.now) and np.isfinite(run.dog.force)
+    run.step(off_glass(), 0.0)
+    assert run.dog.has_force(run.now) and not run.dog.has_force(run.now + 1.5)
+    run.dog.on_force(run.now + 5.0, 80.0)                                    # the first value after a gap may be a bad one
+    assert run.alarm is None
+
+
+def test_silence_alarm():
+    run = Run()
+    for _ in range(50):
+        run.step(off_glass())
+    last = run.now
+    while not run.step():
+        pass
+    assert 0.25 <= run.now - last <= 0.4 and "no new joint states" in run.alarm
+
+
+def test_held_up_process_is_no_silence():
+    """After 2 s without CPU the timer runs first, the joint states that waited come after it."""
+    run = Run()
+    run.step(off_glass())
+    run.now += 2.0
+    run.dog.on_tick()
+    for _ in range(100):
+        assert run.step(off_glass()) is None
+
+
+@pytest.mark.parametrize("fault", ["same stamp", "repeated position", "nan"])
+def test_joint_states_that_say_nothing_count_as_silence(fault):
+    run = Run()
+    stamp = run.now
+    for _ in range(100):
+        if fault == "same stamp":
+            run.step(off_glass(), stamp=stamp)
+        elif fault == "nan":
+            run.step(off_glass() * np.nan)
+        else:                                          # what xarm_ros2 publishes when the arm no longer answers
+            run.step(off_glass(), qd=np.full(7, 0.1))
+    assert "no new joint states" in run.alarm
+
+
+def test_arm_that_stands_still_is_no_silence():
+    run = Run()
+    for _ in range(200):
+        assert run.step(off_glass(), qd=np.zeros(7)) is None
+
+
+def test_speed_alarm(plan):
+    lane = plan.lanes[0]
+    assert Run().follow(lane.t, lane.q, speed=1.2) is None                   # 48 mm/s
+    assert "limit 0.05 m/s" in Run().follow(lane.t, lane.q, speed=1.4)
+    assert "limit 0.05 m/s" in Run("TRANSFER").follow(*legs(plan, 0)[0], speed=1.4)
+
+
+def test_depth_alarm():
+    lane = make_lane(-0.255, press_depth=0.012)
+    alarm = Run().follow(lane.t, lane.q)
+    assert "blade 9." in alarm and "limit 9.0 mm" in alarm
+
+
+def test_window_alarm():
+    moved = lambda dx: replace(WINDOW, position=WINDOW.position + [dx, 0, 0])
+    run = Run()
+    run.dog.on_window(moved(0.009))
+    assert run.alarm is None
+    run.dog.on_window(moved(0.012))
+    assert "a corner moved by 12 mm" in run.alarm
+    assert run.dog.window is WINDOW                                          # still watched against the first one
+    for window, reason in ((turned(WINDOW, 1, 2), "a corner moved by 14 mm"), (replace(WINDOW, kind="board"), "window -> board"),
+                           (turned(WINDOW, 1, 180), "normal does not point")):
+        run = Run("TRANSFER")
+        run.dog.on_window(window)
+        assert reason in run.alarm
+    # looking for the surface: it may change, and the arm is watched against the latest one
+    run = Run("SEARCHING")
+    run.dog.on_window(moved(0.2))
+    assert run.alarm is None and run.dog.window.position[0] == pytest.approx(0.95)
+    run.dog.on_state("TRANSFER")
+    run.dog.on_window(WINDOW)
+    assert "a corner moved by 200 mm" in run.alarm
+
+
+def test_watched_exactly_while_the_arm_may_move():
+    def alarm_in(state):
+        dog = Watchdog(LIMITS, KIN)
+        if state is not None:
+            dog.on_state(state)
+        for i in range(50):
+            dog.on_window(replace(WINDOW, width=0.8 + 0.1 * (i % 2)))
+            dog.on_tick()
+            dog.on_force(i * safety.TICK, 100.0)
+        return dog.alarm
+
+    for state in (None, topics.IDLE, topics.PLANNING, "WAIT_CONFIRM: press_depth 5 mm", topics.DONE, "STOPPED: LANE: 2"):
+        assert alarm_in(state) is None
+    for state in ("LANE: 2", "TRANSFER", "SEARCHING: view 1"):
+        assert alarm_in(state)
+
+
+def test_limits_must_be_positive_numbers():
+    for value in (0.0, -1.0, float("nan")):
+        with pytest.raises(ValueError, match="max_tcp_speed"):
+            replace(LIMITS, max_tcp_speed=value)

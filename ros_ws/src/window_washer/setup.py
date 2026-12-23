@@ -23,5 +23,6 @@ setup(
         "window_source = window_washer.window_source:main",
         "contact_monitor = window_washer.contact_monitor:main",
         "scene_objects = window_washer.scene_objects_node:main",
+        "safety_monitor = window_washer.safety_monitor:main",
     ]},
 )
