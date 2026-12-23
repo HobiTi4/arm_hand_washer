@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import simlib
 from window_washer.kinematics import ArmKinematics
-from window_washer.lane_planner import RAMP_TIME, PlanningError, _choose, coverage, plan_wipe, speed_profile
+from window_washer.lane_planner import RAMP_TIME, PlanningError, _choose, _interpolate, coverage, plan_wipe, speed_profile
 from window_washer.window import Window
 
 WIN = Window.from_yaml(simlib.WINDOW_SIM)
@@ -39,6 +39,16 @@ def test_speed_profile_is_smooth_and_constant_in_between(length, speed):
         assert np.allclose(v[(tm > RAMP_TIME * 1.1) & (tm < t[-1] - RAMP_TIME * 1.1)], speed)
 
 
+def test_interpolated_joints_have_a_continuous_velocity():
+    """Joint speeds that jump at every point of the 2 cm grid would shake the arm."""
+    curve = lambda x: np.sin(3 * x[:, None] + np.arange(7))
+    x = np.linspace(0, 1, 2001)
+    q = _interpolate(curve(np.linspace(0, 1, 25)), x)
+    assert np.abs(q - curve(x)).max() < 2e-3
+    velocity = np.diff(q, axis=0) / np.diff(x)[:, None]
+    assert np.abs(np.diff(velocity, axis=0)).max() < 0.02                 # of up to 3; linear pieces jump by 0.37
+
+
 def test_coverage_counts_overlaps_once_and_the_margin_as_not_wiped():
     lane = lambda u, v_top=0.48, v_bottom=-0.48: SimpleNamespace(u=u, v_top=v_top, v_bottom=v_bottom)
     full = [lane(u) for u in (-0.255, -0.085, 0.085, 0.255)]
@@ -65,18 +75,24 @@ def test_choice_prefers_coverage_then_short_motion():
 
 
 def test_only_the_valid_part_of_a_lane_is_wiped_and_the_rest_is_reported(arm):
-    """An obstacle for everything below 10 cm under the centre."""
+    """An obstacle for everything below 9 cm under the centre."""
     checked = []
 
     def is_valid(q):
         checked.append(q)
-        return height(arm, q) > -0.10
+        return height(arm, q) > -0.09
     p = plan(arm, is_valid=is_valid)
     lane, = p.lanes
     assert lane.v_top == pytest.approx(0.28) and lane.v_bottom == pytest.approx(-0.08)
     assert p.coverage == pytest.approx(0.25 * (lane.v_top - lane.v_bottom) / (0.29 * 0.60))
     assert len(p.notes) == 1 and "bottom" in p.notes[0] and f"{100 * (lane.v_bottom + 0.28):.0f} cm" in p.notes[0]
     assert np.shape(checked[0]) == (7,)
+
+
+def test_a_lane_ends_where_the_arm_can_still_back_off(arm):
+    """The lane itself is free, but below 9 cm under the centre there is no room to retract."""
+    p = plan(arm, is_valid=lambda q: height(arm, q) > -0.09 or arm.fk(q[None])[0][0, 0] > WIN.position[0])
+    assert p.lanes[0].v_bottom == pytest.approx(-0.08) and len(p.notes) == 1
 
 
 def test_final_check_sees_what_lies_between_the_points_of_the_search(arm):
