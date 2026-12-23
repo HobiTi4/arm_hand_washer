@@ -25,5 +25,6 @@ setup(
         "scene_objects = window_washer.scene_objects_node:main",
         "window_gate = window_washer.window_gate:main",
         "window_manual = window_washer.window_manual:main",
+        "mujoco_arm = window_washer.mujoco_arm:main",
     ]},
 )

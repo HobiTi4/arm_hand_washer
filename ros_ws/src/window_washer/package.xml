@@ -9,8 +9,10 @@
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>shape_msgs</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
@@ -20,7 +22,7 @@
   <exec_depend>window_washer_description</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
-  <!-- mujoco (contact_monitor) is a pip package in the image, no rosdep key -->
+  <!-- mujoco (contact_monitor, mujoco_arm) is a pip package in the image, no rosdep key -->
 
   <test_depend>python3-pytest</test_depend>
 
