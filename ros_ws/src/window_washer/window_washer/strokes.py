@@ -67,10 +67,13 @@ def wipe_strokes(window, blade_length=BLADE_LENGTH, press_depth=0.005, approach_
     Each stroke is a list of 4 Waypoints: approach (`approach_dist` off the glass, in front of the lane top),
     press_start (lane top, `press_depth` behind the surface), press_end (lane bottom, same depth), retract
     (`approach_dist` off the glass at the lane bottom). The TCP and the blade ends stay `edge_margin` inside the glass.
+    A negative press_depth keeps the blade that far off the glass (dry run); if that is farther than `approach_dist`,
+    approach and retract are at the ends of the lane itself: the wrist has no room to back off more (see APPROACH_DIST).
     Poses are in window.frame_id.
     """
-    if press_depth < 0 or approach_dist <= 0:
-        raise ValueError("press_depth must be >= 0 and approach_dist > 0")
+    if approach_dist <= 0:
+        raise ValueError("approach_dist must be > 0")
+    approach_dist = max(approach_dist, -press_depth)
     v_top, v_bottom = window.height / 2 - edge_margin, -window.height / 2 + edge_margin
     if v_top <= v_bottom:
         raise ValueError(f"glass {window.height:.3f} m is not taller than 2 x margin {edge_margin:.3f} m")
