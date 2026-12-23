@@ -26,22 +26,26 @@ from classes import BACKGROUND, BOARD_FRAME, BOARD_SURFACE, HEIGHT, WIDTH, WINDO
 # Simulated D435i
 # --------------------------------------------------------------------------------------
 COLOUR_FOV_V = math.radians(42.5)       # D435i colour stream, 69.4 x 42.5 deg at 16:9; 4:3 images are cropped at the sides
-# class of a geom = the first prefix its name starts with, anything else is background; also fits mjcf/scene_window.xml
+# class of a geom = the first prefix its name starts with, anything else is background; also fits the arm scenes in mjcf/
 GEOM_CLASSES = (("glass", WINDOW_GLASS), ("frame_", WINDOW_FRAME), ("board_frame", BOARD_FRAME), ("board_surface", BOARD_SURFACE))
 HIDDEN_GROUP = 5                        # geom group the glass is moved to while the depth is rendered
 _renderer = None                        # (model, Renderer, geom classes): several renderers in one process give garbage frames
 
 
 def colour_intrinsics(width=WIDTH, height=HEIGHT):
-    """fx, fy, cx, cy [px] of the colour image; the depth image is aligned to it."""
+    """fx, fy, cx, cy [px] of the colour image, as in a ROS CameraInfo: the centre of the first pixel is (0, 0). The depth image is
+    aligned to it."""
     f = height / 2 / math.tan(COLOUR_FOV_V / 2)
-    return f, f, width / 2, height / 2
+    return f, f, (width - 1) / 2, (height - 1) / 2
 
 
 def geom_classes(model):
     """Class id of every geom, from its name."""
     names = [model.geom(i).name for i in range(model.ngeom)]
-    return np.array([next((c for p, c in GEOM_CLASSES if n.startswith(p)), BACKGROUND) for n in names], np.uint8)
+    classes = np.array([next((c for p, c in GEOM_CLASSES if n.startswith(p)), BACKGROUND) for n in names], np.uint8)
+    if (classes == BOARD_FRAME).any() and not (classes == WINDOW_FRAME).any():
+        classes[classes == WINDOW_GLASS] = BOARD_SURFACE            # mjcf/scene_board.xml calls its surface "glass" too
+    return classes
 
 
 def render_rgbd(model, data, camera, width=WIDTH, height=HEIGHT):

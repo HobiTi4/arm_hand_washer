@@ -20,6 +20,11 @@ ENV = {**os.environ, "MUJOCO_GL": "egl", "LIBGL_ALWAYS_SOFTWARE": "1", "PYTHONPA
 SCENE = """
 import sys, mujoco, numpy as np, synth
 spec = mujoco.MjSpec.from_file(sys.argv[1])
+if sys.argv[3] == "board":                            # as in scene_board.xml: an opaque "glass" in a board frame
+    for g in spec.geoms:
+        if g.name.startswith("frame_"):
+            g.name = "board_" + g.name
+    spec.geom("glass").rgba[3] = 1
 # a camera 1.2 m in front of the glass, off centre and turned; a box 0.5 m behind the left half of the glass
 s = synth.generate.SCENE
 z = s["glass_bottom"] + s["glass_h"] / 2
@@ -37,18 +42,33 @@ np.savez(sys.argv[2], rgb=rgb, depth=depth, label=label, K=synth.colour_intrinsi
 """
 
 
-def test_render_rgbd_sees_the_frame_but_not_the_glass(tmp_path):
-    subprocess.run([sys.executable, "-c", SCENE, simlib.SCENE_XML, tmp_path / "o.npz"], check=True, env=ENV, timeout=60)
+def render_scene(tmp_path, kind):
+    """The scene as a window or a board -> label, depth, points in the world frame, pixels next to another class."""
+    subprocess.run([sys.executable, "-c", SCENE, simlib.SCENE_XML, tmp_path / "o.npz", kind], check=True, env=ENV, timeout=60)
     o = np.load(tmp_path / "o.npz")
     depth, label, (fx, fy, cx, cy) = o["depth"], o["label"], o["K"]
     assert o["rgb"].shape == (360, 640, 3) and depth.shape == label.shape == (360, 640)
-    # every valid pixel as a point in the world frame (x right, y down, z forward -> MuJoCo camera x right, y up, z back)
+    # x right, y down, z forward -> MuJoCo camera x right, y up, z back; the centre of the first pixel is (0, 0)
     v, u = np.mgrid[:360, :640]
-    pts = np.stack([(u + 0.5 - cx) / fx * depth, -(v + 0.5 - cy) / fy * depth, -depth], -1) @ o["R"].reshape(3, 3).T + o["p"]
-    s = generate.SCENE
-    edge = np.zeros_like(label, bool)                 # pixels next to another class mix two surfaces
+    pts = np.stack([(u - cx) / fx * depth, -(v - cy) / fy * depth, -depth], -1) @ o["R"].reshape(3, 3).T + o["p"]
+    edge = np.zeros_like(label, bool)                 # they mix two surfaces
     edge[1:-1, 1:-1] = np.any([label[1:-1, 1:-1] != np.roll(label, k, a)[1:-1, 1:-1] for k in (1, -1) for a in (0, 1)], axis=0)
+    return label, depth, pts, edge
 
+
+def test_a_board_scene_gives_board_labels_and_depth(tmp_path):
+    label, depth, pts, edge = render_scene(tmp_path, "board")
+    assert set(np.unique(label)) == {classes.BACKGROUND, classes.BOARD_FRAME, classes.BOARD_SURFACE}
+    surface = (label == classes.BOARD_SURFACE) & ~edge
+    assert surface.sum() > 20000 and np.abs(pts[surface][:, 0] - generate.SCENE["glass_x"]).max() < 0.002
+    front = np.abs(pts[..., 0] - (generate.SCENE["glass_x"] - generate.SCENE["frame_lip"])) < 0.002
+    frame = (label == classes.BOARD_FRAME) & ~edge
+    assert (frame & front).sum() > 0.6 * frame.sum() > 1000
+
+
+def test_render_rgbd_sees_the_frame_but_not_the_glass(tmp_path):
+    label, depth, pts, edge = render_scene(tmp_path, "window")
+    s = generate.SCENE
     frame = (label == classes.WINDOW_FRAME) & ~edge
     front = frame & (np.abs(pts[..., 0] - (s["glass_x"] - s["frame_lip"])) < 0.002)
     assert front.sum() > 0.6 * frame.sum() > 1000     # the rest are the sides of the bars
@@ -66,6 +86,12 @@ def test_render_rgbd_sees_the_frame_but_not_the_glass(tmp_path):
     assert (np.abs(x) < 0.007).mean() < 0.01          # nothing on the glass itself
 
 
+def border_step(grey, label):
+    """Mean brightness step across the borders of the label image."""
+    borders = label[:, 2:-1] != label[:, 1:-2]        # between columns k + 1 and k + 2; blurred, so compare k with k + 3
+    return np.abs(grey[:, 3:] - grey[:, :-3])[borders]
+
+
 def test_dataset_files_and_resuming(tmp_path):
     def run(n):
         subprocess.run([sys.executable, ROOT / "cv" / "synth.py", "--split", "test", "--n", str(n), "--workers", "2", "--out", tmp_path],
@@ -78,6 +104,7 @@ def test_dataset_files_and_resuming(tmp_path):
     rows = run(6)
     assert [r["name"] for r in rows] == [f"200000{k}" for k in range(6)]
     assert first.stat().st_mtime_ns == written        # the second run only added the missing pictures
+    steps = {"true": [], "mirrored": [], "3 px off": []}
     for r in rows:
         rgb = Image.open(tmp_path / "test" / "images" / f"{r['name']}.jpg")
         label = np.asarray(Image.open(tmp_path / "test" / "labels" / f"{r['name']}.png"))
@@ -85,4 +112,11 @@ def test_dataset_files_and_resuming(tmp_path):
         assert label.max() <= classes.BOARD_SURFACE
         assert np.isin(label, (1, 2)).mean() == pytest.approx(float(r["window"]), abs=1e-3)
         assert np.isin(label, (3, 4)).mean() == pytest.approx(float(r["board"]), abs=1e-3)
-        assert r["kind"] != "none" or label.max() == 0
+        assert r["kind"] in ("window", "both") or not np.isin(label, (1, 2)).any()
+        assert r["kind"] in ("board", "both") or not np.isin(label, (3, 4)).any()
+        grey = np.asarray(rgb.convert("L"), float)
+        for name, moved in (("true", label), ("mirrored", label[:, ::-1]), ("3 px off", np.roll(label, 3, 1))):
+            steps[name].append(border_step(grey, moved))
+    steps = {name: np.concatenate(s).mean() for name, s in steps.items()}
+    print(steps)
+    assert steps["true"] > 1.5 * max(steps["mirrored"], steps["3 px off"]), steps     # the labels lie on the picture's edges

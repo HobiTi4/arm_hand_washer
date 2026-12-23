@@ -16,7 +16,7 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
   - The arm is always driven through `/xarm7_traj_controller/follow_joint_trajectory` + `/joint_states`: fake hardware, the MuJoCo arm and the real arm are interchangeable.
   - A run is recorded as one npz: `t` (n,), `q` `qd` `tau` (n, 7), `tcp_pos` (n, 3), `tcp_rot` (n, 3, 3) in link_base, `force_est`, `force_true` (n,) with NaN where unknown.
 - `sim/xarm7_window_head/scripts/viz.py`: offscreen MuJoCo pictures with overlays (frames, lines, points) for PR images and system tests.
-- `cv/`: segmentation of windows and whiteboards in the colour image. `classes.py` = class ids, colours, model input; `synth.py` = synthetic labelled pictures and `render_rgbd`, the simulated D435i (classes come from the geom name prefixes `glass`, `frame_`, `board_frame`, `board_surface`). Datasets in `data/` (gitignored).
+- `cv/`: segmentation of windows and whiteboards in the colour image. `classes.py` = class ids, colours, model input; `synth.py` = synthetic labelled pictures and `render_rgbd`, the simulated D435i (classes come from the geom name prefixes `glass`, `frame_`, `board_frame`, `board_surface`; in a board scene `glass` is the board surface). Datasets in `data/` (gitignored).
 - `docker/`: ROS 2 Jazzy + MoveIt 2 (with `moveit_py`) + xarm_ros2 (`jazzy` branch) + `realsense2_camera`.
 - `tests/`: pytest. `.github/workflows/ci.yml`: lint + tests, and the ROS image + `colcon build/test`.
 
