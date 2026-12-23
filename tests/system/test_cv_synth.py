@@ -75,6 +75,11 @@ def test_render_rgbd_sees_the_frame_but_not_the_glass(tmp_path):
     half_w, top = s["glass_w"] / 2, s["glass_bottom"] + s["glass_h"]
     outer = pts[front]
     assert np.abs(outer[:, 1]).max() == pytest.approx(half_w + s["frame_w"], abs=0.005)
+    # the middle between the left and the right bar, median over the rows: half a pixel would be 1.3 mm
+    y = np.where(front, pts[..., 1], np.nan)[front.any(1)]
+    middle = (np.nanmin(y, 1) + np.nanmax(y, 1)) / 2
+    both = np.nanmax(y, 1) - np.nanmin(y, 1) > 2 * half_w
+    assert both.sum() > 200 and abs(np.median(middle[both])) < 0.0005
     assert np.abs(outer[:, 1]).min() < half_w and outer[:, 2].max() < top + s["frame_w"] + 0.005
 
     glass = (label == classes.WINDOW_GLASS) & ~edge
