@@ -2,29 +2,39 @@
 
 Implausible results are rejected with a reason in the log; when enough recent results agree, their average is published on
 /window, once. Later results never change it: the window must not move during a run. The service NEW_SEARCH_SERVICE starts
-a new search; until it succeeds /window keeps the old window, so whoever waits for the new one compares header.stamp (= the
-time of publication).
+a new search; until it succeeds /window keeps the old window, so whoever waits for the new one waits for a header.stamp (=
+the time of publication) that differs from the old one. Results stamped before the start of the search do not count. While
+the arm wipes (TRANSFER, LANE) no search can be started and nothing is published.
+
+The wall clock may step by seconds (time sync of WSL): ages and timers use the steady clock, stamps get STAMP_TOLERANCE.
 """
 import time
 from dataclasses import fields
 
 import rclpy
+from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.topics import NEW_SEARCH_SERVICE, WINDOW_RAW_TOPIC
+from window_washer.topics import LANE, NEW_SEARCH_SERVICE, STATE_TOPIC, TRANSFER, WINDOW_RAW_TOPIC, parse_state
 from window_washer.window_filter import BASE_FRAME, WindowFilter, WindowLimits, check_window, describe
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg, to_msg
 
 SILENCE = 5.0           # [s] without any result before the log says so
+STAMP_TOLERANCE = 5.0   # [s] a result may be stamped this much before the start of the search
 
 
 def window_limits(node):
-    """WindowLimits from the node's parameters window_<name> (config/poc.yaml)."""
-    return WindowLimits(**{f.name: node.declare_parameter(f"window_{f.name}", f.default).value for f in fields(WindowLimits)})
+    """WindowLimits from the node's parameters window_<name> (config/poc.yaml); read once, so `ros2 param set` is refused."""
+    fixed = ParameterDescriptor(read_only=True)
+    return WindowLimits(**{f.name: node.declare_parameter(f"window_{f.name}", f.default, fixed).value
+                           for f in fields(WindowLimits)})
 
 
 def other_window_sources(node):
@@ -36,12 +46,19 @@ def other_window_sources(node):
     return names
 
 
-def report_other_sources(node):
-    """Timer callback of a node that has published /window: discovery takes seconds, a second source may appear later."""
-    others = other_window_sources(node)
-    if others:
-        node.get_logger().error(f"DO NOT START: {', '.join(others)} publishes {WINDOW_TOPIC} as well, it is unclear which "
-                                "window is used. Stop one of the nodes and restart the others")
+def steady_timer(node, period, callback):
+    """A timer that a step of the wall clock does not stall."""
+    return node.create_timer(period, callback, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+
+def watch_other_sources(node):
+    """For a node that has published /window: discovery takes seconds, a second source may appear later."""
+    def check():
+        others = other_window_sources(node)
+        if others:
+            node.get_logger().error(f"DO NOT START: {', '.join(others)} publishes {WINDOW_TOPIC} as well, it is unclear which "
+                                    "window is used. Stop one of the nodes and restart the others")
+    steady_timer(node, 2.0, check)
 
 
 class WindowGate(Node):
@@ -49,17 +66,30 @@ class WindowGate(Node):
         super().__init__("window_gate")
         self.limits = window_limits(self)
         self.pub = None                                 # created with the first window, see other_window_sources
+        self.state = ""                                 # of the run, as text; empty without a scenario
         self.start_search()
         self.create_subscription(WindowMsg, WINDOW_RAW_TOPIC, self.on_raw, qos_profile_sensor_data)
+        self.create_subscription(String, STATE_TOPIC, self.on_state, WINDOW_QOS)
         self.create_service(Trigger, NEW_SEARCH_SERVICE, self.on_new_search)
-        self.create_timer(SILENCE, self.report_silence)
+        steady_timer(self, SILENCE, self.report_silence)
 
     def start_search(self):
         self.filter = WindowFilter(self.limits)         # None: the window is found, results are ignored
         self.rejected, self.last_raw = 0, time.monotonic()
+        self.search_start = self.get_clock().now()
         self.get_logger().info(f"searching: at least {self.limits.results} results on {WINDOW_RAW_TOPIC} are needed")
 
+    def on_state(self, msg):
+        self.state = msg.data
+
+    def wiping(self):
+        return parse_state(self.state)[0] in (TRANSFER, LANE)
+
     def on_new_search(self, _request, response):
+        if self.wiping():
+            response.success = False
+            response.message = f"refused: the arm is wiping ({self.state}), {WINDOW_TOPIC} must not change"
+            return response
         self.start_search()
         response.success = True
         response.message = f"searching; {WINDOW_TOPIC} keeps the previous window until a new one is found"
@@ -70,12 +100,15 @@ class WindowGate(Node):
             self.get_logger().warn(f"nothing arrives on {WINDOW_RAW_TOPIC}: does perception see all four edges?")
 
     def on_raw(self, msg):
-        if self.filter is None:
+        if self.filter is None or self.wiping():
             return
         self.last_raw = time.monotonic()
         try:
             if msg.header.frame_id != BASE_FRAME:
                 raise ValueError(f"frame_id '{msg.header.frame_id}', must be '{BASE_FRAME}'")
+            age = (self.search_start - Time.from_msg(msg.header.stamp)).nanoseconds * 1e-9
+            if age > STAMP_TOLERANCE:
+                raise ValueError(f"its time stamp is {age:.1f} s older than the start of this search")
             window = from_msg(msg)                      # raises ValueError for impossible data
             reason = check_window(window, self.limits)
             if reason:
@@ -98,7 +131,7 @@ class WindowGate(Node):
             return
         if self.pub is None:
             self.pub = self.create_publisher(WindowMsg, WINDOW_TOPIC, WINDOW_QOS)
-            self.create_timer(2.0, lambda: report_other_sources(self))
+            watch_other_sources(self)
         self.pub.publish(to_msg(window, self.get_clock().now().to_msg()))
         self.get_logger().info("\n  ".join([f"window found, published on {WINDOW_TOPIC} ({self.filter.status}; "
                                             f"{self.rejected} rejected)", *describe(window)]))

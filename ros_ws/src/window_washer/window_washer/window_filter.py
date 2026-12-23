@@ -15,6 +15,7 @@ from window_washer.window_error import axis_angle_matrix
 BASE_FRAME = "link_base"
 KINDS = ("window", "board")
 HISTORY = 100           # an unclear search looks at up to this many recent results, not again and again at a few
+HEIGHT_FROM = "from the underside of the arm's base plate, NOT from the floor"
 MAX_DRIFT = 0.25        # share of an agree_* limit by which the results may change from the first to the last one
 
 
@@ -27,12 +28,14 @@ class WindowLimits:
     max_distance: float = 1.5
     max_tilt_deg: float = 20.0
     max_normal_deg: float = 65.0
+    max_center_height: float = 0.9
     results: int = 30
     agree_share: float = 0.6
     agree_distance: float = 0.01
     agree_position: float = 0.03
     agree_angle_deg: float = 3.0
     agree_size: float = 0.04
+    max_spread: float = 0.003
     max_age: float = 60.0
 
     def __post_init__(self):
@@ -52,6 +55,9 @@ def check_window(window, limits):
     for name, size in (("width", window.width), ("height", window.height)):
         if not limits.min_size <= size <= limits.max_size:
             return f"{name} {size:.3f} m is outside {limits.min_size}..{limits.max_size} m"
+    if abs(p[2]) > limits.max_center_height:
+        return (f"the centre is {abs(p[2]):.3f} m {'above' if p[2] > 0 else 'below'} the arm base (limit "
+                f"{limits.max_center_height} m); heights count {HEIGHT_FROM}")
     tilt = angle_deg(R[2, 1])
     if tilt > limits.max_tilt_deg:
         return f"its up axis is {tilt:.0f} deg off the vertical (limit {limits.max_tilt_deg:.0f})"
@@ -72,7 +78,9 @@ class WindowFilter:
     limits of one of them. There is none while
     - a second surface shows up so often that the two could be equally frequent (two panes in view): its count must be
       4 sigma below that of a coin toss, n/2 - 2 sqrt(n), i.e. at most 4 of 30, 14 of 60 or 30 of 100 results;
-    - the results drift.
+    - the results drift;
+    - the agreeing results scatter by more than `max_spread` along the normal (standard deviation): two planes a few mm
+      apart, such as the glass and the front of its frame, look like one group otherwise.
     """
 
     def __init__(self, limits):
@@ -110,8 +118,12 @@ class WindowFilter:
         if change.max() > MAX_DRIFT:
             self.status = f"the results of the last {n} drift ({'position' if change[:3].max() > MAX_DRIFT else 'angle or size'})"
             return None
-        mean = np.median(d, axis=0)
         spread = d.std(axis=0)
+        if spread[2] > lim.max_spread:
+            self.status = (f"the results scatter by {1000 * spread[2]:.1f} mm along the normal (limit {1000 * lim.max_spread:.1f}): "
+                           "two planes close together (glass and frame?) or too much noise")
+            return None
+        mean = np.median(d, axis=0)
         w = windows[ref]
         turn = np.linalg.norm(mean[3:6])
         rotation = w.rotation @ axis_angle_matrix(mean[3:6], turn) if turn > 1e-12 else w.rotation
@@ -180,8 +192,13 @@ def describe(window):
         return (f"{abs(p[0]):.3f} m {'ahead' if p[0] >= 0 else 'BEHIND'}, {side}, "
                 f"{abs(p[2]):.3f} m {'ABOVE' if p[2] >= 0 else 'BELOW'} the base")
 
+    # Which edge is closer is measured along the base axis (x or y) the surface faces: the distance to the base itself would
+    # call the right edge closer whenever the surface is further to the left.
+    axis = int(np.argmax(np.abs(window.normal[:2])))
+    away = -np.sign(window.normal[axis])
+
     def closer(a, b, name_a, name_b):
-        d = b[0] - a[0]
+        d = away * (b[axis] - a[axis])
         if abs(d) < 5e-4:
             return f"{name_a} and {name_b} edge: equally far"
         near, far = (name_a, name_b) if d > 0 else (name_b, name_a)
@@ -196,5 +213,5 @@ def describe(window):
             f"bottom right corner: {place(bottom_right)}",
             closer((top_left + bottom_left) / 2, (top_right + bottom_right) / 2, "left", "right"),
             closer((top_left + top_right) / 2, (bottom_left + bottom_right) / 2, "top", "bottom"),
-            "(ahead = link_base +x, from the axis of joint 1; left and right as seen from the robot; heights from the "
-            "bottom of the arm base)"]
+            "(ahead = link_base +x, from the axis of joint 1; left and right as seen from the robot)",
+            f"HEIGHTS count {HEIGHT_FROM}"]

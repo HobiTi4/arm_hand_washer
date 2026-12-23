@@ -101,7 +101,7 @@ def test_gate_rejects_impossible_results(perception):
     """Another frame, NaN, no rotation, a size of 0: counted as rejected, the node keeps running."""
     from window_washer.window_msg import to_msg
     p = perception
-    bad = [to_msg(p.truth) for _ in range(4)]
+    bad = [to_msg(p.truth, p.node.get_clock().now().to_msg()) for _ in range(4)]
     bad[0].header.frame_id = "camera_link"
     bad[1].pose.position.x = float("nan")
     q = bad[2].pose.orientation
@@ -113,6 +113,51 @@ def test_gate_rejects_impossible_results(perception):
     assert p.gate.rejected == 4 and len(p.gate.filter.results) == 0
     p.see(p.truth)
     assert len(p.gate.filter.results) == 1 and p.got == []
+
+
+def test_gate_rejects_results_older_than_the_search(perception):
+    """A picture taken before the search started may show the window at its previous place. A few seconds are tolerated: the
+    wall clock steps by about 3 s under WSL."""
+    from rclpy.duration import Duration
+    from window_washer.window_msg import to_msg
+    p = perception
+    before = (p.gate.search_start - Duration(seconds=10.0)).to_msg()
+    for stamp in (before, None):                                    # None: a publisher that sets no stamp
+        for _ in range(20):
+            p.raw.publish(to_msg(p.truth, stamp))
+            p.spin(0.01)
+    p.spin(0.2)
+    assert p.gate.rejected == 40 and p.got == []
+    for _ in range(35):
+        p.raw.publish(to_msg(p.truth, (p.gate.search_start - Duration(seconds=3.0)).to_msg()))
+        p.spin(0.01)
+    p.spin(0.2)
+    assert p.gate.rejected == 40 and len(p.got) == 1
+
+
+def test_window_does_not_change_while_wiping(perception):
+    """In TRANSFER and LANE no search starts, and one that is still running publishes nothing."""
+    from std_msgs.msg import String
+    from std_srvs.srv import Trigger
+    from window_washer.topics import LANE, NEW_SEARCH_SERVICE, SEARCHING, STATE_TOPIC, TRANSFER, format_state
+    from window_washer.window_msg import WINDOW_QOS
+    p = perception
+    state = p.node.create_publisher(String, STATE_TOPIC, WINDOW_QOS)
+    client = p.node.create_client(Trigger, NEW_SEARCH_SERVICE)
+    assert client.wait_for_service(5.0)
+    for name, detail, allowed in ((TRANSFER, "", False), (LANE, 2, False), (SEARCHING, "", True)):
+        state.publish(String(data=format_state(name, detail)))
+        p.spin(0.3)
+        for _ in range(35 if name == LANE else 0):
+            p.see(p.truth)
+        assert p.got == []
+        future = client.call_async(Trigger.Request())
+        p.spin(0.3)
+        assert future.result().success == allowed, name
+    for _ in range(35):
+        p.see(p.truth)
+    p.spin(0.3)
+    assert len(p.got) == 1
 
 
 def test_gate_does_not_compete_with_another_window_publisher(perception):
@@ -144,10 +189,12 @@ def run_manual(*params):
 
 
 MEASURED = ("manual_kind:=board", "manual_distance:=0.8", "manual_width:=1", "manual_height:=0.6",
-            "manual_center_height:=0.4", "manual_offset_left:=-0.1")
+            "manual_center_height:=0.4", "manual_offset_left:=-0.1", "manual_yaw_deg:=0", "manual_tilt_deg:=0")
 
 
 def test_manual_window_is_published_latched_and_described(ros):
+    from rcl_interfaces.srv import SetParameters
+    from rclpy.parameter import Parameter
     from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
     from window_washer_msgs.msg import Window as WindowMsg
     proc = run_manual(*MEASURED)
@@ -166,6 +213,13 @@ def test_manual_window_is_published_latched_and_described(ros):
         assert (w.kind, w.width, w.height) == ("board", 1.0, 0.6)
         assert np.allclose(w.position, [0.8, -0.1, 0.4]) and np.allclose(w.normal, [-1, 0, 0])
 
+        client = node.create_client(SetParameters, "/window_manual/set_parameters")
+        assert client.wait_for_service(10.0)
+        corrected = Parameter("manual_distance", value=0.7).to_parameter_msg()     # /window would not follow it
+        future = client.call_async(SetParameters.Request(parameters=[corrected]))
+        ros.spin_until_future_complete(node, future, timeout_sec=10)
+        assert not future.result().results[0].successful
+
         second = run_manual(*MEASURED)                              # two latched windows would be ambiguous
         out, _ = second.communicate(timeout=30)
         assert second.returncode != 0 and "already publishes /window" in out
@@ -175,7 +229,10 @@ def test_manual_window_is_published_latched_and_described(ros):
 
 
 @pytest.mark.parametrize("params, reason", [
-    ((), "manual_kind (window or board), manual_distance, manual_width, manual_height, manual_center_height"),
+    ((), "manual_kind (window or board), manual_distance, manual_width, manual_height, manual_center_height, "
+         "manual_offset_left, manual_yaw_deg, manual_tilt_deg"),
+    ((*MEASURED[:-2], "manual_yaw:=10", "manual_tilt_deg:=0"), "not set or not a number: manual_yaw_deg"),   # a typo
+    ((*MEASURED, "manual_center_height:=1.45"), "NOT from the floor"),
     ((*MEASURED, "manual_distance:=80"), "distance 80.000 m is outside"),              # centimetres
     ((*MEASURED, "manual_kind:=whiteboard"), "unknown kind 'whiteboard'"),
 ])

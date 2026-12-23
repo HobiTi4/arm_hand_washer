@@ -73,6 +73,7 @@ def test_real_windows_are_plausible():
     (replace(TRUTH, position=np.array([75.0, 0, 0.45])), "distance"),              # centimetres
     (replace(TRUTH, position=np.array([0.2, 0, 0.1])), "distance"),
     (replace(TRUTH, position=np.zeros(3)), "arm base"),
+    (replace(TRUTH, position=TRUTH.position + [0, 0, 1.0]), "NOT from the floor"),   # the stand of the scene is 1 m high
     (turned(TRUTH, [0, 0, 1], 180), "arm base"),                                   # normal into the glass
     (turned(TRUTH, [0, 0, 1], 80), "arm base"),
     (turned(TRUTH, [1, 0, 0], 90), "vertical"),                                    # width and height swapped
@@ -164,6 +165,27 @@ def test_slow_drift():
     assert_close(found, apply_error(TRUTH, normal_offset=0.0004 * 60), distance=0.005)
 
 
+def test_a_drift_smaller_than_the_noise_limit_is_noticed():
+    """0.1 mm per result without noise: the scatter stays small, only the trend shows it."""
+    _, found, status = search(lambda k: apply_error(TRUTH, normal_offset=0.0001 * k), 60)
+    assert found is None and "drift (position)" in status
+
+
+@pytest.mark.parametrize("share", [0.5, 0.3])
+@pytest.mark.parametrize("apart", [0.006, 0.008, 0.010, 0.012, 0.015])
+def test_two_planes_close_together(apart, share):
+    """`share` of the results lie on a plane a few mm behind the real one (glass and the front of its frame): the published
+    plane is the real one, or there is none."""
+    behind = apply_error(TRUTH, normal_offset=-apart)
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        _, found, status = search(lambda k, rng=rng: noisy(behind if rng.random() < share else TRUTH, rng), 60)
+        if share == 0.5 and apart >= 0.008:
+            assert found is None, (seed, status)
+        elif found is not None:
+            assert abs(found.position[0] - TRUTH.position[0]) < 0.004, (seed, status)
+
+
 def test_old_results_do_not_count():
     f = WindowFilter(LIMITS)
     for k in range(LIMITS.results - 1):
@@ -204,6 +226,15 @@ def test_description_names_the_corners():
     text = "\n".join(describe(window_from_measurements("window", 0.8, 1.0, 0.6, 0.1, yaw_deg=5, tilt_deg=-5)))
     assert "the LEFT edge is 0.087 m closer to the robot than the right edge" in text
     assert "the BOTTOM edge is 0.052 m closer to the robot than the top edge" in text
+    assert "NOT from the floor" in text
+
+
+def test_the_closer_edge_does_not_depend_on_where_the_window_is():
+    shifted = "\n".join(describe(window_from_measurements("window", 0.75, 0.8, 1.0, 0.45, offset_left=0.3, yaw_deg=5)))
+    assert "the LEFT edge is 0.070 m closer to the robot than the right edge" in shifted       # as poc.yaml says for yaw > 0
+    beside = turned(replace(TRUTH, position=np.array([0.0, 0.75, 0.45])), [0, 0, 1], 90)        # facing -y, along the arm
+    assert check_window(beside, LIMITS) is None
+    assert "left and right edge: equally far" in describe(beside)
 
 
 def test_poc_yaml_has_every_parameter():
