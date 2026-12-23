@@ -9,8 +9,9 @@ import pytest
 import simlib
 from helpers import start, stop
 from window_washer.contact_force import JOINTS
-from window_washer.run_log import load_run
-from window_washer.topics import FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, STATE_TOPIC, STOP_TOPIC
+from window_washer.run_log import format_plan, load_run
+from window_washer.topics import (FORCE_TRUE_TOPIC, JOINT_STATES_TOPIC, LANE, STATE_TOPIC, STOP_TOPIC, STOPPED,
+                                  WAIT_CONFIRM, WRENCH_TOPIC, format_state)
 from window_washer.window import Window
 
 POC = simlib.SIM.parents[1] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
@@ -21,19 +22,22 @@ class Robot:
 
     def __init__(self, ros):
         from geometry_msgs.msg import WrenchStamped
-        from rclpy.qos import DurabilityPolicy, QoSProfile
         from sensor_msgs.msg import JointState
         from std_msgs.msg import Float64, String
-        from window_washer.contact_monitor import WRENCH_TOPIC
         from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, to_msg
         self.JointState, self.WrenchStamped, self.Float64, self.String = JointState, WrenchStamped, Float64, String
         self.node = ros.create_node("run_recorder_test")
         pub = self.node.create_publisher
         self.joints, self.wrench = pub(JointState, JOINT_STATES_TOPIC, 10), pub(WrenchStamped, WRENCH_TOPIC, 10)
         self.true, self.stop = pub(Float64, FORCE_TRUE_TOPIC, 10), pub(String, STOP_TOPIC, 10)
-        self.state = pub(String, STATE_TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.window = pub(to_msg(Window.from_yaml(simlib.WINDOW_SIM)).__class__, WINDOW_TOPIC, WINDOW_QOS)
-        self.window.publish(to_msg(Window.from_yaml(simlib.WINDOW_SIM)))
+        self.state = pub(String, STATE_TOPIC, WINDOW_QOS)
+        window = to_msg(Window.from_yaml(simlib.WINDOW_SIM))
+        self.window = pub(type(window), WINDOW_TOPIC, WINDOW_QOS)
+        self.window.publish(window)
+
+    def say(self, state, detail=""):
+        self.state.publish(self.String(data=format_state(state, detail)))
+        time.sleep(0.2)
 
     def wait_for_recorder(self, timeout=20.0):
         t0 = time.monotonic()
@@ -80,38 +84,50 @@ def wait_for(condition, timeout=10.0):
         time.sleep(0.05)
 
 
-def test_a_run_from_the_first_to_the_last_state(robot, recorder, tmp_path):
-    say = lambda text: robot.state.publish(robot.String(data=text))
-    say("waiting: start service")
+def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
+    robot.say("IDLE")
     robot.wait_for_recorder()
     robot.move(20)
     assert not list(tmp_path.iterdir())                        # nothing is recorded before the run
-    say("wiping: lane 1")
-    time.sleep(0.2)
-    robot.move(100)
+    robot.say("SEARCHING")
+    robot.move(30)
+    robot.say("PLANNING")
+    robot.say(WAIT_CONFIRM, format_plan(0.005, 0.9, ["lane 1: bottom out of reach"]))
+    robot.move(20)                                             # the arm waits: no samples
+    robot.say("TRANSFER")
+    robot.move(20)
+    robot.say(LANE, 0)
+    robot.move(50)
     robot.move(50, force=False)
-    robot.stop.publish(robot.String(data="force 40 N"))
-    say("stopped: force 40 N")
+    for _ in range(3):                                         # a stop is repeated until the state is STOPPED
+        robot.stop.publish(robot.String(data="force 40 N"))
+    robot.say(STOPPED, "force 40 N")
     robot.move(20, force=False)
     wait_for(lambda: list(tmp_path.glob("*/run.npz")))
-    say("wiping: lane 1")                                      # a second run gets its own folder
+    robot.say("TRANSFER")                                      # a second run gets its own folder
     wait_for(lambda: len(list(tmp_path.iterdir())) == 2)
 
     info, x = load_run(sorted(tmp_path.iterdir())[0], simlib.TOOL_XML)
-    assert info["result"] == "stopped" and info["reasons"] == ["force 40 N"]
-    assert [e[1] for e in info["events"]] == ["wiping: lane 1", "stop: force 40 N", "stopped: force 40 N"]
-    assert info["press_depth"] == -0.05 and info["parameters"]["wipe_speed"] == 0.05
-    assert info["window"]["position"] == pytest.approx([0.75, 0, 0.45])
-    n = len(x["t"])
-    assert 160 <= n <= 170 and x["t"][0] == 0 and np.all(np.diff(x["t"]) > 0) and 1.5 < x["t"][-1] < 5
+    assert info["result"] == STOPPED and info["reasons"] == ["force 40 N"]
+    assert info["plan"] == dict(press_depth=0.005, coverage=0.9, notes="lane 1: bottom out of reach")
+    t_event = {text.split(":")[0]: t for t, text in info["events"]}
+    assert [text for _, text in info["events"]] == [
+        "SEARCHING", "PLANNING", "WAIT_CONFIRM: press_depth=0.0050 coverage=0.900 notes=lane 1: bottom out of reach",
+        "TRANSFER", "LANE: 0", "/wipe/stop: force 40 N", "STOPPED: force 40 N"]
+    assert info["parameters"]["wipe_speed"] == 0.04 and info["window"]["position"] == pytest.approx([0.75, 0, 0.45])
+    t, lane, n = x["t"], x["lane"], len(x["t"])
+    assert 165 <= n <= 170 and 0 <= t[0] < 0.5 and np.all(np.diff(t) > 0)
+    assert not np.any((t > t_event["PLANNING"] + 0.1) & (t < t_event["TRANSFER"]))
+    assert np.sum(lane == 0) == pytest.approx(100, abs=3) and set(lane) == {-1, 0}
+    assert np.all(lane[(t > t_event["LANE"]) & (t < t_event["STOPPED"])] == 0) and np.all(lane[-15:] == -1)
     assert np.allclose(x["tau"], np.arange(7.0)) and np.allclose(x["q"][:, 1:], simlib.WORK_Q[1:])      # joint order
-    assert np.allclose(x["force_true"][5:95], 18.0) and np.allclose(x["force_est"][5:95], 17.0)
+    assert np.allclose(x["force_true"][60:95], 18.0) and np.allclose(x["force_est"][60:95], 17.0)
     assert np.isnan(x["force_true"][-20:]).all() and np.isnan(x["force_est"][-20:]).all()       # old values are not kept
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGKILL])
 def test_ctrl_c_and_kill_keep_the_data(robot, recorder, tmp_path, sig):
-    robot.state.publish(robot.String(data="wiping: lane 1"))
+    robot.say(LANE, 1)                                         # the recorder starts in the middle of a run
     robot.wait_for_recorder()
     robot.move(100)
     time.sleep(0.2)
@@ -120,5 +136,5 @@ def test_ctrl_c_and_kill_keep_the_data(robot, recorder, tmp_path, sig):
     (folder,) = tmp_path.iterdir()
     assert (folder / "run.npz").exists() == (sig == signal.SIGINT)
     info, x = load_run(folder, simlib.TOOL_XML)
-    assert info["result"] == "interrupted" and len(x["t"]) >= 95
-    assert np.isfinite(x["tcp_pos"]).all()
+    assert info["result"] == "INTERRUPTED" and len(x["t"]) >= 95
+    assert np.isfinite(x["tcp_pos"]).all() and np.all(x["lane"] == 1)

@@ -12,7 +12,7 @@ import pytest
 import run_report
 import simlib
 from window_washer.contact_force import ArmModel
-from window_washer.run_log import RunWriter, load_run
+from window_washer.run_log import RunWriter, format_plan, load_run, parse_plan
 from window_washer.window import Window
 
 V_TOP, V_BOTTOM = 0.05, -0.15
@@ -23,16 +23,15 @@ def run_folder(tmp_path_factory):
     """The blade wipes 20 cm in the middle of the scene window at the nominal 5 mm depth."""
     window = Window.from_yaml(simlib.WINDOW_SIM)
     m, d = simlib.load_scene()
-    run = RunWriter(tmp_path_factory.mktemp("runs") / "one_lane", 0.005, {"wipe_speed": 0.05}, window)
+    run = RunWriter(tmp_path_factory.mktemp("runs") / "one_lane", parse_plan(format_plan(0.005, 0.0625)), window, {"max_tcp_speed": 0.055})
     arm = ArmModel(str(simlib.TOOL_XML))
 
     def sample(t, d):
         q, qd, tau = d.qpos[:7].copy(), d.qvel[:7].copy(), d.qfrc_actuator[:7].copy()
-        run.add(t, q, qd, tau, arm.wrench(q, tau, qd)[2], glass_normal_force(m, d))
+        run.add(t, q, qd, tau, arm.wrench(q, tau, qd)[2], glass_normal_force(m, d), lane=0)
 
     run_path(m, d, lane_path(m, d, window, 0.0, V_TOP, V_BOTTOM, 0.005, simlib.WORK_Q), sample)
-    run.event("done")
-    run.finish("done", [], simlib.TOOL_XML)
+    run.finish("DONE", [], simlib.TOOL_XML)
     return run.folder
 
 
@@ -54,7 +53,7 @@ def test_command_line_writes_page_numbers_and_gif(run_folder, out_dir):
         pytest.skip("the plain CI runner has no EGL; the ROS image has")
     out = subprocess.run([sys.executable, run_report.__file__, run_folder], capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
-    assert json.loads((run_folder / "report.json").read_text())["result"] == "done"
+    assert json.loads((run_folder / "report.json").read_text())["result"] == "DONE"
     assert Image.open(run_folder / "report.png").size == (1500, 940)
     gif = Image.open(run_folder / "run.gif")
     assert gif.n_frames > 30 and (run_folder / "run.gif").stat().st_size < 5e6

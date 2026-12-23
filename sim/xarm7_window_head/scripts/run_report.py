@@ -3,12 +3,12 @@
 
 Writes into the folder: report.png (one page), report.json (the numbers), run.gif (the arm replayed in MuJoCo).
 
-How it is counted
-  lane      the blade slides down the surface at the planned depth: TCP within LANE_TOL of press_depth, moving down
-            along the surface. The lanes come from the measured motion, not from the plan.
+How it is counted (from the last WAIT_CONFIRM on: the search for the window before it is not shown)
+  lane      the state is LANE and the blade slides down the surface at the planned depth: TCP within LANE_TOL of
+            press_depth, moving down. So approach and retract do not count, nor does a lane that is only commanded.
   contact   force above a threshold near the surface: the simulated force if recorded, else the estimate (averaged over
             EST_WINDOW, it is noisy), else unknown: then the lanes are taken as wiped and the report says so.
-  wiped     area swept by the blade during contact; in a dry run (press_depth < 0) during the lanes.
+  wiped     area swept by the blade during contact in the state LANE; in a dry run (press_depth < 0) during the lanes.
   force     statistics over the lanes, so a blade that loses the surface in a lane counts as 0 N and is not left out.
 """
 import json
@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import textwrap
 
 import matplotlib
 
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
 from window_washer.run_log import load_run, window_from_dict  # noqa: E402
 from window_washer.strokes import BLADE_LENGTH  # noqa: E402
+from window_washer.topics import DONE, STOP_TOPIC, STOPPED, WAIT_CONFIRM  # noqa: E402
 
 TOOL_XML = ROOT / "sim" / "xarm7_window_head" / "mjcf" / "xarm7_tool.xml"
 BAND = (15.0, 25.0)            # [N] the wanted force
@@ -62,15 +64,6 @@ def velocity(t, x, half=0.05):
     return (at(b) - at(a)) / (b - a)[:, None]
 
 
-def stretches(t, mask, max_gap=0.5):
-    """(first, last) sample of every stretch where mask holds; gaps up to max_gap seconds are bridged."""
-    idx = np.flatnonzero(mask)
-    if not len(idx):
-        return []
-    cut = np.flatnonzero(np.diff(t[idx]) > max_gap)
-    return list(zip(idx[np.r_[0, cut + 1]], idx[np.r_[cut, len(idx) - 1]], strict=True))
-
-
 def swept(window, ends, mask):
     """Boolean map (row 0 = top, column 0 = left as seen from the robot) of the area the blade sweeps while mask holds.
     ends: (n, 2, 3) both blade ends in window coordinates."""
@@ -85,18 +78,23 @@ def swept(window, ends, mask):
 
 def analyse(info, data):
     """(numbers for report.json, arrays for the pictures)"""
-    if len(data["t"]) < 10:
-        raise SystemExit("run_report: no joint states were recorded in this run")
-    if info["window"] is None or info["window"]["frame_id"] != "link_base":
-        raise SystemExit("run_report: the run has no /window in link_base")
+    confirmed = [t for t, text in info["events"] if text.startswith(WAIT_CONFIRM)]
+    if confirmed:
+        data = {k: x[data["t"] >= confirmed[-1]] for k, x in data.items()}
+    if len(data["t"]) < 10 or info["window"] is None:
+        raise SystemExit(f"run_report: no motion in front of a window in this run: {'; '.join([info['result'], *info['reasons']])}")
     window, t = window_from_dict(info["window"]), data["t"]
-    dry = info["press_depth"] < 0
     rel = (data["tcp_pos"] - window.position) @ window.rotation            # u, v, distance to the surface
     half_blade = BLADE_LENGTH / 2 * data["tcp_rot"][:, :, 0] @ window.rotation
     ends = np.stack([rel - half_blade, rel + half_blade], axis=1)
     v = velocity(t, rel)
     speed = np.linalg.norm(v, axis=1)
-    lane = (np.abs(rel[:, 2] + info["press_depth"]) < LANE_TOL) & (v[:, 1] < -SLIDE_SPEED)
+    lane = (data["lane"] >= 0) & (v[:, 1] < -SLIDE_SPEED)
+    press_depth = info["plan"]["press_depth"]
+    if press_depth is None:
+        press_depth = -float(np.median(rel[lane, 2])) if lane.any() else 0.0
+    dry = press_depth < 0
+    lane &= np.abs(rel[:, 2] + press_depth) < LANE_TOL
 
     est = smooth(t, data["force_est"], EST_WINDOW)
     source, force, threshold = None, np.full(len(t), np.nan), np.nan
@@ -105,18 +103,16 @@ def analyse(info, data):
     elif np.isfinite(est).any():
         source, force, threshold = "estimated", est, CONTACT_EST
     lanes = []
-    for a, b in stretches(t, lane):
-        if rel[a, 1] - rel[b, 1] > 0.03:
-            f = force[a:b + 1]
-            lanes.append(dict(u=float(np.median(rel[a:b + 1, 0])), v_top=float(rel[a, 1]), v_bottom=float(rel[b, 1]),
-                              t_start=float(t[a]), t_end=float(t[b]),
-                              mean_force=float(np.nanmean(f)) if np.isfinite(f).any() else None))
-        else:
-            lane[a:b + 1] = False                                          # a transfer that crossed the planned depth
+    for k in np.unique(data["lane"][lane]):
+        i = np.flatnonzero(lane & (data["lane"] == k))
+        f = force[i][np.isfinite(force[i])]
+        lanes.append(dict(index=int(k), u=float(np.median(rel[i, 0])), v_top=float(rel[i[0], 1]), v_bottom=float(rel[i[-1], 1]),
+                          t_start=float(t[i[0]]), t_end=float(t[i[-1]]), mean_force=float(f.mean()) if len(f) else None))
     near = rel[:, 2] < NEAR
     contact = near & (np.nan_to_num(force) > threshold) if source else lane & (not dry)
     level = np.digitize(np.nan_to_num(force), BAND)                        # LOW, IN_BAND or HIGH
-    wiped = lane if dry else contact
+    in_state = data["lane"] >= 0
+    wiped = lane if dry else contact & in_state
     # -1 = not wiped; where lanes overlap, the pass with the right force counts
     area = np.full(swept(window, ends, wiped).shape, -1)
     for k in (LOW, HIGH, IN_BAND):
@@ -133,10 +129,14 @@ def analyse(info, data):
     peak = float(np.nanmax(force[near])) if np.isfinite(force[near]).any() else None
 
     problems = []
-    if info["result"] != "done":
+    if info["result"] != DONE:
         problems.append("; ".join([info["result"], *info["reasons"]]))
-    if dry and source and contact.any():
-        problems.append(f"the blade touched the surface in a dry run: {source} force up to {peak:.0f} N")
+    if info["plan"]["press_depth"] is None:
+        problems.append("press_depth of the plan is not in the record, taken from the motion")
+    touch = contact & (dry | ~in_state)
+    if touch.any() and (dry or source == "simulated"):         # between lanes the estimate is too rough to say this
+        problems.append(f"the blade touched the surface {'in a dry run' if dry else 'between the lanes'}: "
+                        f"{source} force up to {force[touch].max():.0f} N")
     if not dry and source is None:
         problems.append("no force data: contact is assumed in the lanes, not measured")
     lost = np.mean(~contact[inside]) if inside.any() and source and not dry else 0
@@ -145,14 +145,18 @@ def analyse(info, data):
     limit = info["parameters"].get("max_contact_force", np.inf)
     if peak is not None and peak > limit:
         problems.append(f"{source} force up to {peak:.0f} N, the limit is {limit:.0f} N")
+    limit = info["parameters"].get("max_tcp_speed", np.inf)
+    if speed.max() > 1.05 * limit:
+        problems.append(f"TCP speed up to {1000 * speed.max():.0f} mm/s, the limit is {1000 * limit:.0f} mm/s")
     if not lanes:
         problems.append("no lane was wiped")
     numbers = dict(start=info["start"], result=info["result"], reasons=info["reasons"], dry_run=dry,
-                   press_depth=info["press_depth"], duration=float(t[-1]), coverage=float((area >= 0).mean()),
+                   press_depth=press_depth, duration=float(t[-1] - t[0]), coverage=float((area >= 0).mean()),
+                   planned_coverage=info["plan"]["coverage"], plan_notes=info["plan"]["notes"],
                    force=stats, peak_force_near_surface=peak, closest_blade_distance=closest, max_tcp_speed=float(speed.max()),
                    max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None, lanes=lanes, problems=problems)
-    return numbers, dict(window=window, t=t, rel=rel, speed=speed, est=est, force=force, source=source, wiped=wiped,
-                         level=level, area=area)
+    return numbers, dict(window=window, t=t, q=data["q"], lane=data["lane"], rel=rel, speed=speed, est=est, force=force,
+                         source=source, wiped=wiped, level=level, area=area)
 
 
 def draw_map(ax, n, a):
@@ -160,9 +164,9 @@ def draw_map(ax, n, a):
     tint = lambda color: 0.45 * np.array(matplotlib.colors.to_rgb(color)) + 0.55
     rgb = np.array([tint(c) for c in COLORS] + [(0.94,) * 3])[a["area"]]       # -1 (not wiped) is the last colour
     ax.imshow(rgb, extent=(-w / 2, w / 2, -h / 2, h / 2), interpolation="nearest")
-    for i, lane in enumerate(n["lanes"], 1):
+    for lane in n["lanes"]:
         ax.annotate("", (lane["u"], lane["v_bottom"]), (lane["u"], lane["v_top"]), arrowprops=dict(arrowstyle="->", color=INK, lw=1.2))
-        ax.text(lane["u"], h / 2 + 0.012, str(i), ha="center", va="bottom", fontsize=12, color=INK)
+        ax.text(lane["u"], h / 2 + 0.012, str(lane["index"]), ha="center", va="bottom", fontsize=12, color=INK)
     if n["force"]:
         labels = [f"below {BAND[0]:.0f} N", f"{BAND[0]:.0f}-{BAND[1]:.0f} N", f"above {BAND[1]:.0f} N", "not wiped"]
     else:
@@ -179,16 +183,17 @@ def draw_map(ax, n, a):
 def draw_times(axes, info, n, a):
     t, limits = a["t"], info["parameters"]
     ax_f, ax_v, ax_d = axes
+    stops = [when for when, text in info["events"] if text.startswith((STOPPED, STOP_TOPIC))]
     for ax in axes:
         for lane in n["lanes"]:
             ax.axvspan(lane["t_start"], lane["t_end"], color="0.96", lw=0)
-        if n["result"] != "done" and info["events"]:
-            ax.axvline(info["events"][-1][0], color=BAD_COLOR, lw=1.5)
+        if stops:
+            ax.axvline(stops[0], color=BAD_COLOR, lw=1.5)
         ax.grid(axis="y", color=GRID, lw=0.8)
         ax.set_axisbelow(True)
         ax.spines[["top", "right", "left"]].set_visible(False)
         ax.tick_params(colors=MUTED, length=0)
-        ax.set_xlim(0, t[-1])
+        ax.set_xlim(t[0], t[-1])
 
     def reference(ax, y, text):
         ax.axhline(y, color=MUTED, lw=1.2, dashes=(6, 4))
@@ -211,18 +216,18 @@ def draw_times(axes, info, n, a):
     ax_f.set_ylim(-2, top)
     if "max_contact_force" in limits:
         reference(ax_f, limits["max_contact_force"], "limit")
-    for i, lane in enumerate(n["lanes"], 1):
-        ax_f.text((lane["t_start"] + lane["t_end"]) / 2, 5, f"{i}", ha="center", va="center", fontsize=12, color=INK,
+    for lane in n["lanes"]:
+        ax_f.text((lane["t_start"] + lane["t_end"]) / 2, 5, str(lane["index"]), ha="center", va="center", fontsize=12, color=INK,
                   bbox=dict(facecolor="0.96", edgecolor="none", pad=1.5))
     title(ax_f, "Force on the surface, N")
 
     ax_v.plot(t, 1000 * a["speed"], color=INK, lw=1.4)
-    if "wipe_speed" in limits:
-        reference(ax_v, 1000 * limits["wipe_speed"], "wiping")
+    if "max_tcp_speed" in limits:
+        reference(ax_v, 1000 * limits["max_tcp_speed"], "limit")
     ax_v.set_ylim(0)
     title(ax_v, "TCP speed, mm/s")
 
-    target = -1000 * info["press_depth"]
+    target = -1000 * n["press_depth"]
     ax_d.plot(t, 1000 * a["rel"][:, 2], color=INK, lw=1.4)
     ax_d.axhline(0, color=MUTED, lw=1.2)
     reference(ax_d, target, f"planned {target:.0f}")
@@ -235,16 +240,20 @@ def draw_page(path, info, n, a):
     fig = plt.figure(figsize=(15, 9.4), facecolor="white")
     grid = fig.add_gridspec(3, 2, width_ratios=(1, 1.45), left=0.05, right=0.925, top=0.735, bottom=0.115, wspace=0.13, hspace=0.42)
     kind = f"Dry run, {-1000 * n['press_depth']:.0f} mm off the surface" if n["dry_run"] else f"Wiping run, {1000 * n['press_depth']:.0f} mm press depth"
-    fig.text(0.05, 0.945, f"{kind}: {n['result'].upper()}", fontsize=20, weight="bold", color=INK)
+    fig.text(0.05, 0.945, f"{kind}: {n['result']}", fontsize=20, weight="bold", color=INK)
     fig.text(0.945, 0.945, info["start"], fontsize=12, color=MUTED, ha="right")
-    fig.text(0.05, 0.912, "! " + "   ! ".join(n["problems"]) if n["problems"] else "no problems", fontsize=13,
-             color=BAD_COLOR if n["problems"] else MUTED)
+    text = textwrap.fill("! " + "   ! ".join(n["problems"]) if n["problems"] else "no problems", 160)
+    fig.text(0.05, 0.935, text, fontsize=12, va="top", color=BAD_COLOR if n["problems"] else MUTED)
+    if n["plan_notes"]:
+        fig.text(0.05, 0.91 - 0.022 * text.count("\n"), f"plan: {n['plan_notes']}", fontsize=11, va="top", color=MUTED)
+    planned = "" if n["planned_coverage"] is None else f" (plan: {100 * n['planned_coverage']:.0f} %)"
     f, lanes_speed = n["force"], n["max_tcp_speed_in_lanes"]
     peak = n["peak_force_near_surface"]
-    tiles = [("passed by the blade" if n["dry_run"] else "of the surface wiped", f"{100 * n['coverage']:.0f} %"),
+    closest = "no data" if n["closest_blade_distance"] is None else f"{1000 * n['closest_blade_distance']:.0f} mm"
+    tiles = [(("passed by the blade" if n["dry_run"] else "of the surface wiped") + planned, f"{100 * n['coverage']:.0f} %"),
              (f"mean force in the lanes ({f['min']:.0f}-{f['max']:.0f} N)" if f else "largest force near the surface",
               f"{f['mean']:.1f} N" if f else "no data" if peak is None else f"{peak:.1f} N"),
-             ("closest the blade came to the surface", f"{1000 * (n['closest_blade_distance'] or np.nan):.0f} mm") if n["dry_run"] else
+             ("closest to the surface", closest) if n["dry_run"] else
              (f"of the lane time in {BAND[0]:.0f}-{BAND[1]:.0f} N", f"{100 * f['share_in_band']:.0f} %" if f else "no data"),
              (f"mm/s in the lanes ({1000 * n['max_tcp_speed']:.0f} elsewhere)", "-" if lanes_speed is None else f"{1000 * lanes_speed:.0f}"),
              (f"min:s, {len(n['lanes'])} lane{'s' * (len(n['lanes']) != 1)}", f"{int(n['duration'] // 60)}:{int(n['duration'] % 60):02d}")]
@@ -258,7 +267,7 @@ def draw_page(path, info, n, a):
     plt.close(fig)
 
 
-def draw_gif(path, n, a, q, fps=10, max_seconds=10, size=(600, 500)):
+def draw_gif(path, n, a, fps=10, max_seconds=10, size=(600, 500)):
     """The arm replayed in MuJoCo in front of the recorded surface (not the scene's own window), with the wiped area."""
     import viz  # selects EGL, so before mujoco
     import mujoco
@@ -289,8 +298,8 @@ def draw_gif(path, n, a, q, fps=10, max_seconds=10, size=(600, 500)):
     view = dict(lookat=0.6 * centre + 0.4 * (base.xpos + [0, 0, 0.45]), distance=1.65 * max(1.0, np.hypot(window.width, window.height)),
                 azimuth=-40.0, elevation=-15.0)
 
-    speedup = max(1, math.ceil(t[-1] / max_seconds))
-    times = np.arange(0, t[-1], speedup / fps)
+    speedup = max(1, math.ceil((t[-1] - t[0]) / max_seconds))
+    times = np.arange(t[0], t[-1], speedup / fps)
     frames, trail, last = [], [], None
     font = ImageFont.load_default(18)
     renderer = viz.SceneRenderer(m, *size)
@@ -309,18 +318,18 @@ def draw_gif(path, n, a, q, fps=10, max_seconds=10, size=(600, 500)):
                                  (*matplotlib.colors.to_rgb(color), 0.55), 0.001))
                 last = j
         shown = i + 1
-        d.qpos[:7] = q[i]
+        d.qpos[:7] = a["q"][i]
         mujoco.mj_kinematics(m, d)
         mujoco.mj_camlight(m, d)
         img = Image.fromarray(renderer.render(d, view, surface + trail))
-        text = f"{t[i]:5.1f} s   x{speedup}"
+        text = f"{t[i]:5.1f} s   x{speedup}   " + (f"lane {a['lane'][i]}" if a["lane"][i] >= 0 else "transfer")
         if np.isfinite(a["force"][i]):
             text += f"   {max(a['force'][i], 0):4.1f} N"
         draw = ImageDraw.Draw(img)
         draw.rectangle((0, 0, size[0], 30), fill="white")
         draw.text((10, 5), text, fill=INK, font=font)
         if k == len(times):
-            draw.text((size[0] - 10, 5), n["result"].upper(), fill=INK if n["result"] == "done" else BAD_COLOR, font=font, anchor="ra")
+            draw.text((size[0] - 10, 5), n["result"], fill=INK if n["result"] == DONE else BAD_COLOR, font=font, anchor="ra")
         frames.append(img)
     renderer.close()
     palette = frames[-1].quantize(96)
@@ -340,7 +349,7 @@ def main():
     draw_page(folder / "report.png", info, numbers, arrays)
     print(json.dumps({k: v for k, v in numbers.items() if k != "lanes"}, indent=1))
     print("saved", folder / "report.png", flush=True)
-    draw_gif(folder / "run.gif", numbers, arrays, data["q"])
+    draw_gif(folder / "run.gif", numbers, arrays)
     print("saved", folder / "run.gif")
 
 
