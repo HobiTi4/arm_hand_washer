@@ -62,7 +62,7 @@ def test_label_image():
     sam = rp.label_image(H, W, [(rp.WINDOW, BOX, mask | box_mask(0.8, 0.85, 0.4, 0.5), False)])
     assert sam[middle] == 10 and sam[wall] == 0
     assert sam[person] == rp.IGNORE                             # a person or a missed piece of the frame
-    assert sam[45, 168] == 0                                    # outside the box a mask does not count
+    assert sam[45, 163] == rp.IGNORE and sam[45, 169] == 0      # around the box: maybe the frame, then a mask does not count
     assert set(sam[50, 160 - rp.EDGE:160 + rp.EDGE]) == {rp.IGNORE} and sam[50, 160 - rp.EDGE - 1] == 10
 
     board = rp.label_image(H, W, [(rp.BOARD, BOX, mask, True)])

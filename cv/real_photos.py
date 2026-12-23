@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 HOST = "https://storage.googleapis.com/openimages/"
 PHOTOS = "https://open-images-dataset.s3.amazonaws.com/"        # the CVDF mirror, at most 1024 px on the long side
@@ -25,6 +25,7 @@ SUBSETS = ("train", "validation", "test")
 MASKS = ("masks_dataset", "masks_sam")
 SAM_WEIGHTS = "/sam/sam_vit_b_01ec64.pth"
 EDGE = 4                    # px on each side of a mask edge that are ignored
+STRIP = 0.08                # strip around a box that is ignored, share of the box's shorter side: about a window frame
 MIN_SHARE = 0.15            # the largest window / board covers at least this share of the photo
 N_TRAIN_WINDOWS, N_NEGATIVES, N_TEST_NEGATIVES = 2700, 500, 100
 
@@ -310,9 +311,11 @@ def sam_masks(out):
 
 # ---- label images
 
-def pixels(box, h, w):
-    """Index of the box in an h x w picture."""
+def pixels(box, h, w, margin=0.0):
+    """Index of the box in an h x w picture, widened on every side by `margin` of its shorter side."""
     x0, x1, y0, y1 = box
+    d = margin * min((x1 - x0) * w, (y1 - y0) * h)
+    x0, x1, y0, y1 = max(x0 - d / w, 0), min(x1 + d / w, 1), max(y0 - d / h, 0), min(y1 + d / h, 1)
     return np.s_[round(y0 * h):max(round(y1 * h), round(y0 * h) + 1), round(x0 * w):max(round(x1 * w), round(x0 * w) + 1)]
 
 
@@ -333,25 +336,35 @@ def trusted(mask, box):
     return iou >= 0.6 and filled >= 0.4
 
 
+def grow(mask, pixels):
+    for _ in range(pixels):
+        a = mask.copy()
+        a[1:] |= mask[:-1]
+        a[:-1] |= mask[1:]
+        mask = a.copy()
+        mask[:, 1:] |= a[:, :-1]
+        mask[:, :-1] |= a[:, 1:]
+    return mask
+
+
 def label_image(h, w, objects):
     """Label image from [(class, box, mask, mask is from the dataset)]. IGNORE: a thin band along the mask edges, boxes with a wrong
-    mask, and what a Segment Anything mask leaves out of its box (a person in front, or a piece of the frame: not known which)."""
+    mask, and what a Segment Anything mask leaves out of its box and the strip around it (wall, a person in front, or a piece of the
+    frame: not known which; many boxes in the dataset leave the frame out)."""
     label = np.zeros((h, w), np.uint8)
     good = []
     for c, box, mask, from_dataset in objects:
         ok = trusted(mask, box)
         if not (ok and from_dataset):
-            label[pixels(box, h, w)] = IGNORE
+            label[pixels(box, h, w, STRIP)] = IGNORE
         if ok:
             inside = np.zeros((h, w), bool)
             inside[pixels(box, h, w)] = True
             good.append((c, mask & inside))
-    for c in LABEL:
-        m = np.any([m for k, m in good if k == c] or [np.zeros((h, w), bool)], axis=0)
-        im = Image.fromarray(m.astype(np.uint8) * 255)
-        wide, narrow = (np.asarray(im.filter(f(2 * EDGE + 1))) > 0 for f in (ImageFilter.MaxFilter, ImageFilter.MinFilter))
+    for c in {k for k, _ in good}:
+        m = np.any([m for k, m in good if k == c], axis=0)
         label[m] = LABEL[c]
-        label[wide & ~narrow] = IGNORE
+        label[grow(m, EDGE) & grow(~m, EDGE)] = IGNORE
     return label
 
 
