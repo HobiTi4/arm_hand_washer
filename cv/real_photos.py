@@ -16,11 +16,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+import classes
+
 HOST = "https://storage.googleapis.com/openimages/"
 PHOTOS = "https://open-images-dataset.s3.amazonaws.com/"        # the CVDF mirror, at most 1024 px on the long side
 DROPPED = Path(__file__).with_name("real_photos_dropped.txt")
 WINDOW, BOARD = "/m/0d4v4", "/m/02d9qx"
-LABEL, IGNORE = {WINDOW: 10, BOARD: 11}, 255                    # ids of the label images, the same as in classes.py
+LABEL, IGNORE = {WINDOW: classes.WINDOW, BOARD: classes.BOARD}, classes.IGNORE
 SUBSETS = ("train", "validation", "test")
 MASKS = ("masks_dataset", "masks_sam")
 SAM_WEIGHTS = "/sam/sam_vit_b_01ec64.pth"
@@ -361,8 +363,8 @@ def label_image(h, w, objects):
             inside = np.zeros((h, w), bool)
             inside[pixels(box, h, w)] = True
             good.append((c, mask & inside))
-    for c in {k for k, _ in good}:
-        m = np.any([m for k, m in good if k == c], axis=0)
+    for c in LABEL:                                 # a board over a window: it hangs in front
+        m = np.any([np.zeros((h, w), bool), *(m for k, m in good if k == c)], axis=0)
         label[m] = LABEL[c]
         label[grow(m, EDGE) & grow(~m, EDGE)] = IGNORE
     return label
@@ -389,7 +391,7 @@ def label(out):
         (folder / "labels").mkdir(exist_ok=True)
         Image.fromarray(lab).save(folder / "labels" / (i + ".png"))
         p = {k: v for k, v in p.items() if k not in ("split", "rotation")}
-        p.update({f"share_{k}": round(float((lab == v).mean()), 3) for k, v in (("window", 10), ("board", 11), ("ignore", IGNORE))})
+        p.update({f"share_{k}": round(float((lab == v).mean()), 3) for k, v in (("window", LABEL[WINDOW]), ("board", LABEL[BOARD]), ("ignore", IGNORE))})
         index[p["kind"], folder].append(p)
     for folder in {f for _, f in index}:
         rows = [p for (_, f), ps in sorted(index.items(), key=str) if f == folder for p in ps]
@@ -403,7 +405,7 @@ def label(out):
 
 
 def sheet(out, split, kind, target, columns=7, rows=5, size=270):
-    """Contact sheets <target>/<split>_<kind>_NN.jpg: window blue, board green, ignored grey."""
+    """Contact sheets <target>/<split>_<kind>_NN.jpg, colours from classes.py."""
     names = [p["image_id"] for p in load(out / split, "index.csv") if p["kind"] == kind]
     Path(target).mkdir(parents=True, exist_ok=True)
     for page in range(0, len(names), columns * rows):
@@ -411,12 +413,9 @@ def sheet(out, split, kind, target, columns=7, rows=5, size=270):
         for n, i in enumerate(names[page:page + columns * rows]):
             im = Image.open(out / split / "images" / (i + ".jpg"))
             im.thumbnail((size - 4, size - 16))
-            rgb = np.array(im)
             lab = np.asarray(Image.open(out / split / "labels" / (i + ".png")).resize(im.size, Image.NEAREST))
-            for v, colour in ((10, (0, 90, 255)), (11, (0, 220, 60)), (IGNORE, (128, 128, 128))):
-                rgb[lab == v] = 0.55 * rgb[lab == v] + 0.45 * np.array(colour)
             x, y = n % columns * size, n // columns * size
-            s.paste(Image.fromarray(rgb), (x, y + 13))
+            s.paste(Image.fromarray(classes.overlay(np.asarray(im), lab)), (x, y + 13))
             ImageDraw.Draw(s).text((x, y), i, fill="yellow")
         s.save(Path(target) / f"{split}_{kind}_{page // (columns * rows):02d}.jpg", quality=88)
 

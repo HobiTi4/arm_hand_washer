@@ -1,12 +1,9 @@
 """cv/real_photos.py: which photos are chosen, how they are split, and how boxes and masks become label images."""
-import csv, io, re, sys
-from pathlib import Path
+import csv, io, re
 
 import numpy as np
 import pytest
 from PIL import Image
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cv"))
 import real_photos as rp
 
 BOX = (0.2, 0.8, 0.1, 0.9)
@@ -62,7 +59,7 @@ def test_label_image():
     sam = rp.label_image(H, W, [(rp.WINDOW, BOX, mask | box_mask(0.8, 0.85, 0.4, 0.5), False)])
     assert sam[middle] == 10 and sam[wall] == 0
     assert sam[person] == rp.IGNORE                             # a person or a missed piece of the frame
-    assert sam[45, 163] == rp.IGNORE and sam[45, 169] == 0      # around the box: maybe the frame, then a mask does not count
+    assert sam[45, 165] == rp.IGNORE and sam[45, 169] == 0      # around the box (x < 160): maybe the frame, then a mask does not count
     assert set(sam[50, 160 - rp.EDGE:160 + rp.EDGE]) == {rp.IGNORE} and sam[50, 160 - rp.EDGE - 1] == 10
 
     board = rp.label_image(H, W, [(rp.BOARD, BOX, mask, True)])
@@ -70,6 +67,12 @@ def test_label_image():
 
     bad = rp.label_image(H, W, [(rp.WINDOW, BOX, np.zeros((H, W), bool), False)])
     assert set(np.unique(bad)) == {0, rp.IGNORE} and bad[middle] == rp.IGNORE
+
+
+def test_board_covers_window_whatever_the_order():
+    window, board = (rp.WINDOW, BOX, box_mask(*BOX), True), (rp.BOARD, BOX, box_mask(0.2, 0.6, 0.1, 0.9), True)
+    a, b = rp.label_image(H, W, [window, board]), rp.label_image(H, W, [board, window])
+    assert (a == b).all() and a[50, 80] == 11 and a[50, 140] == 10
 
 
 def test_label_step_leaves_only_indexed_photos(tmp_path):
