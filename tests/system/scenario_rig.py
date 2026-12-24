@@ -1,6 +1,5 @@
 """The wiping scenario with everything around it, driven as the operator does it: start, stop and reset, and the states it publishes."""
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -14,17 +13,11 @@ from window_washer.topics import (JOINT_STATES_TOPIC, RESET_SERVICE, START_SERVI
 
 POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 HOME = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"]
-# the real entry point; transfers at the full joint speed, the limits of the TCP stay as they are given
-FAST = "import window_washer.executor as e; e.JOINT_SPEED_SCALE = 0.4; from window_washer.wipe_scenario import main; main()"
 
 
 def node_command(name, **parameters):
     """`ros2 run` of one of our nodes with config/poc.yaml and the given parameters above it."""
-    return ["ros2", "run", "window_washer", name, *ros_args(**parameters)]
-
-
-def ros_args(**parameters):
-    out = ["--ros-args", "--params-file", str(POC)]
+    out = ["ros2", "run", "window_washer", name, "--ros-args", "--params-file", str(POC)]
     for name, value in parameters.items():
         out += ["-p", f"{name}:={value}"]
     return out
@@ -62,9 +55,6 @@ class Rig:
 
     def run(self, name, command):
         self.procs[name] = start(command, stdout=self.log, stderr=subprocess.STDOUT)
-
-    def scenario(self, name="scenario", **parameters):
-        self.run(name, [sys.executable, "-c", FAST, *ros_args(**parameters)])
 
     def end(self, name):
         stop(self.procs.pop(name))
