@@ -99,10 +99,10 @@ def same_time(t):
     (lambda ln: replace(ln, u=ln.u + 0.02), "20 mm off the lane"), (lambda ln: replace(ln, v_bottom=-0.45), "30 mm off the lane"),
     (lambda ln: replace(ln, u=np.nan), "off the lane")])
 def test_every_fault_of_a_lane_is_found(plan, fault, reason):
-    bad = replace(plan, lanes=(plan.lanes[0], fault(plan.lanes[1]), plan.lanes[2]))
+    bad = replace(plan, lanes=(plan.lanes[0], replace(fault(plan.lanes[1]), number=2, total=3), plan.lanes[2]))
     problems = check_plan(bad, LIMITS, KIN)
-    assert any(p.startswith("lane 1: ") and reason in p for p in problems), problems
-    assert all(p.startswith("lane 1: ") for p in problems)
+    assert any(p.startswith("lane 2 of 3 from the left: ") and reason in p for p in problems), problems
+    assert all(p.startswith("lane 2 of 3 from the left: ") for p in problems)
 
 
 def test_lane_starts_and_ends_at_rest():

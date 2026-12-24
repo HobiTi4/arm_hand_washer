@@ -32,7 +32,7 @@ from window_washer.wipe_plan import LanePath, WipePlan
 
 pytestmark = pytest.mark.timing      # 0.3 s without joint states end a lane, also when the computer of the test stands still
 POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
-LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
+LANE = SimpleNamespace(name="the lane", t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
 
 
 class FakeController(Node):
@@ -309,7 +309,7 @@ def test_run_plan_refuses_an_unsafe_plan(rig, monkeypatch):
     controller, arm = rig
     window = plan_rig(arm, monkeypatch)
     lane = LanePath(0.0, 0.4, -0.4, LANE.t, 50 * LANE.q, np.array([False, True, True, True, False]))
-    with pytest.raises(ArmError, match="the plan is not safe: lane 0: "):
+    with pytest.raises(ArmError, match="the plan is not safe: lane 1 of 1 from the left: "):
         arm.run_plan(WipePlan(window, -0.05, (lane,), 1.0))
     assert controller.goals == 0
 

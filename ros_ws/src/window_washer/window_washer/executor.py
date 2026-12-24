@@ -217,7 +217,7 @@ class ArmExecutor:
 
     def run_lane(self, lane):
         """Run a wipe_plan.LanePath as it is. The arm must stand at lane.q[0]."""
-        self.run_path(lane.t, lane.q, f"lane u={lane.u:+.3f}")
+        self.run_path(lane.t, lane.q, lane.name)
 
     def run_path(self, t, q, what):
         """Run a timed joint path (n,), (n, 7) as it is: the same points at the same times. It is NOT checked here: whoever

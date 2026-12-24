@@ -194,7 +194,7 @@ def test_a_run_from_start_to_done(make):
     assert len(lanes) == 2
     # whenever the arm stands within the run, the state says that it will move by itself
     zero, plan = "TRANSFER: zeroing the force, the arm will move by itself", "TRANSFER: planning, the arm will move by itself"
-    order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}")]
+    order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}, lane {i + 1} of 2 from the left")]
     assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", "TRANSFER: the arm will move by itself", zero,
                                                                     *order, plan, "TRANSFER", "DONE"]
     assert [m.split()[0] for m in arm.motions] == ["transfer", "lane", "transfer", "lane", "transfer"]
@@ -293,7 +293,7 @@ def test_refused_while_it_runs_and_after_a_stop(make):
     o = ready(make())
     o.start("WAIT_CONFIRM")
     o.start("LANE: 0")
-    o.refused("the run is going on (LANE: 0)")
+    o.refused("the run is going on (LANE: 0, lane 1 of 2 from the left)")
     ok, message = o.call(RESET_SERVICE)
     assert not ok and STOP_TOPIC in message
     o.stop_pub.publish(String(data="too much force"))

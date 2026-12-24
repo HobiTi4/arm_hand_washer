@@ -396,7 +396,7 @@ class WipeScenario(Node):
             elif lane in measure:                           # at the retract pose of the lane before
                 self.stand_to_measure("BOTTOM " + measure[lane], plan)
                 lane = None
-            self.set_state(state, detail)
+            self.set_state(state, f"{detail}, {plan.lanes[detail].name}" if state == LANE else detail)
         self.arm.back_off()                                 # as in search()
         self.set_state(TRANSFER, f"zeroing the force, {BY_ITSELF}")
         force_known = self.zero_force(contact)
@@ -461,11 +461,11 @@ def plan_markers(plan):
         return m
     corners = [Point(**dict(zip("xyz", map(float, c), strict=True))) for c in w.corners()]
     add(Marker.LINE_STRIP, (0.01, 0.0, 0.0), 1.0, points=[*corners, corners[0]])
-    for i, lane in enumerate(plan.lanes):
+    for lane in plan.lanes:
         centre = w.to_frame(lane.u, (lane.v_top + lane.v_bottom) / 2)
         area = add(Marker.CUBE, (BLADE_LENGTH - 0.01, lane.v_top - lane.v_bottom, 0.002), 0.4, centre + 0.002 * w.normal)
         area.pose.orientation = Quaternion(x=x, y=y, z=z, w=a)
-        add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.08), 1.0, centre + 0.05 * w.normal, text=str(i))
+        add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.08), 1.0, centre + 0.05 * w.normal, text=str(lane.number))
     title = f"{'TOUCH' if plan.press_depth >= 0 else 'dry run'} {1000 * plan.press_depth:+.0f} mm, {100 * plan.coverage:.0f} %"
     add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.06), 1.0, w.to_frame(0.0, w.height / 2 + 0.12), text=title)
     return MarkerArray(markers=markers)
