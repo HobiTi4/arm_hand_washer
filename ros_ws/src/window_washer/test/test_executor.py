@@ -1,6 +1,7 @@
 """ArmExecutor.run_lane against a controller that misbehaves: every failure must end the lane, cancel the goal and block
 further motion. The real controller and MoveIt are in tests/system/test_executor.py."""
 import ctypes
+import gc
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -80,6 +81,7 @@ class FakeController(Node):
 
 @pytest.fixture
 def rig():
+    gc.collect()       # the ROS objects of the test before: destroying them stops this process for 0.4 s, not in a lane, please
     rclpy.init()
     node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
     controller, arm = FakeController(), ArmExecutor(node)
@@ -209,8 +211,13 @@ def test_stop_that_overtakes_the_goal(rig):
 def test_controller_that_ignores_the_stop(rig):
     controller, arm = rig
     controller.ends, controller.accepts_cancel = None, False
-    threading.Timer(0.2, arm.stop, ("operator",)).start()
-    with pytest.raises(ArmError, match="emergency stop"):
+
+    def stop_the_running_lane():                           # a stop before the goal is sent needs no confirmation
+        while controller.running is None:
+            time.sleep(0.01)
+        arm.stop("operator")
+    threading.Thread(target=stop_the_running_lane, daemon=True).start()
+    with pytest.raises(ArmError, match="did NOT confirm the stop: press the emergency stop"):
         arm.run_lane(LANE)
 
 
