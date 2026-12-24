@@ -13,7 +13,7 @@ import yaml
 from helpers import start, stop
 from lanes import make_lane
 from window_washer.contact_force import ArmModel
-from window_washer.safety import check_transfer
+from window_washer.safety import blade_depth, check_transfer
 from window_washer.topics import STOP_TOPIC, format_state
 from window_washer.window import Window
 from window_washer.window_error import apply_error
@@ -62,6 +62,12 @@ def lane_error(want, got):
     ab = b - a
     k = np.clip(((got[:, None] - a) * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-12), 0, 1)
     return np.linalg.norm(a + k[..., None] * ab - got[:, None], axis=-1).min(axis=1).max()
+
+
+def blade_gap(arm, qs):
+    """Smallest distance [m] of the blade in front of the glass over the poses qs."""
+    position, direction, _ = arm._kin.path(qs)
+    return -blade_depth(WINDOW, position, direction).max()
 
 
 def commanded_speed(tcp, trajectory, dt=0.02):
@@ -139,7 +145,7 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
     t, q = recorder.since(marks[0][0])
     parts = [q[(t >= t0) & (t <= t1 + 0.05)] for t0, t1 in marks]
     errors = [lane_error(tcp(l.q), tcp(part)) for l, part in zip(lanes, parts[1::2], strict=True)]
-    gaps = [arm._blade_gap(part) for part in parts[0::2]]
+    gaps = [blade_gap(arm, part) for part in parts[0::2]]
     speeds = [commanded_speed(tcp, trajectory) for trajectory in trajectories[0::2]]
     np.savez(out_dir / "executor_run.npz", t=t - t[0], q=q, tcp=tcp(q), marks=np.array(marks) - t[0],
              **{f"lane{i}": tcp(l.q) for i, l in enumerate(lanes)})
@@ -162,13 +168,13 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
     gaps = []
 
     def noted(t, q, *args):
-        gaps.append(arm._blade_gap(q))
+        gaps.append(blade_gap(arm, q))
         return check_transfer(t, q, *args)
     monkeypatch.setattr(executor, "check_transfer", noted)
     trajectory = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
     assert commanded_speed(Tcp(), trajectory) <= 0.04                   # stretched ~5 times: velocities scaled as well
     print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
-    assert len(gaps) >= 2 and min(gaps) > 0.01
+    assert len(gaps) >= executor.GOOD_PLANS and min(gaps) > 0.01    
 
 
 def reaction(recorder, t_stop):
@@ -231,12 +237,12 @@ def test_transfers_that_must_not_start(rig, lane):
     onto_glass = make_lane(arm.are_valid, WINDOW, 0.085, 0.10, 0.08, depth=0.003, approach=0.02, near=NEAR[0.085])
     arm.move_to(onto_glass.q[0])
     pressed = int(np.flatnonzero(onto_glass.wiping)[-1]) + 1
-    refused(arm.move_to, onto_glass.q[pressed - 1], reason="at its end the blade is -[34] mm")
+    refused(arm.move_to, onto_glass.q[pressed - 1], reason="at its end: the blade is [34] mm behind the surface")
     arm.reset()
     refused(arm.move_to, simlib.FOLDED_Q - [np.pi, 0, 0, 0, 0, 0, 0], reason="MoveIt rejects its end pose")
     arm.reset()
     arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[:pressed], onto_glass.q[:pressed], onto_glass.wiping[:pressed]))
-    refused(arm.move_to, lane.q[0], reason="at its start the blade is -[34] mm")
+    refused(arm.move_to, lane.q[0], reason="at its start: the blade is [34] mm behind the surface")
     assert np.abs(arm.current_q() - onto_glass.q[pressed - 1]).max() < 1e-3
     arm.reset()                                                         # leave the glass along the lane
     arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[pressed - 1:] - onto_glass.t[pressed - 1],

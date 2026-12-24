@@ -40,7 +40,7 @@ from window_washer_msgs.msg import Window as WindowMsg
 from window_washer.contact_force import JOINTS, ArmModel
 from window_washer.scene_objects import Box, floor_box, load_kinds, stand_box, window_boxes
 from window_washer.scene_objects_node import collision_object
-from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_transfer
+from window_washer.safety import CLEARANCE, SafetyModel, check_transfer
 from window_washer.safety_monitor import read_limits
 from window_washer.stall_guard import path_tolerance
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
@@ -54,7 +54,10 @@ GOAL_TOLERANCE = 0.01            # [rad] per joint at the end of a path
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
-PLANS = 8                        # per transfer: MoveIt plans at random, some plans fail and some make large detours
+# MoveIt plans at random: up to 7 of 8 plans fail its own final check, others make large detours. So for each transfer,
+# while the arm stands: plan until GOOD_PLANS have passed all checks, for at most PLANNING_BUDGET.
+GOOD_PLANS = 4
+PLANNING_BUDGET = 20.0           # [s]
 _ERROR_NAMES = {v: n for n in dir(MoveItErrorCodes) if n.isupper() and isinstance(v := getattr(MoveItErrorCodes, n), int)}
 
 
@@ -141,15 +144,14 @@ class ArmExecutor:
 
     def move_to(self, q):
         """Transfer to q: planned by MoveIt around the scene, the TCP never faster than the parameter transfer_speed.
-        Refused if the blade is less than OFF_SURFACE in front of the surface at the start or at the end."""
+        Refused if the start or the end does not pass safety.check_transfer, e.g. with the blade on the surface."""
         with self._motion():
             now, q = self.current_q(), np.asarray(q, float)
             self._check_scene()
             for name, pose in (("start", now), ("end", q)):
-                gap = self._blade_gap([pose])
-                if not gap >= OFF_SURFACE:
-                    raise ArmError(f"transfer refused: at its {name} the blade is {gap * 1000:.0f} mm in front of the "
-                                   f"surface, less than {OFF_SURFACE * 1000:.0f} mm")
+                problems = self._problems([0.0, 1.0], [pose, pose])
+                if problems:
+                    raise ArmError(f"transfer refused, at its {name}: {problems}")
                 if not self.is_valid(pose):
                     raise ArmError(f"transfer refused: MoveIt rejects its {name} pose (collision or joint limit)")
             if np.abs(q - now).max() > 1e-3:
@@ -258,10 +260,9 @@ class ArmExecutor:
         if window is self._window:
             self._scene_checked = time.monotonic()
 
-    def _blade_gap(self, qs):
-        """Smallest distance [m] of the blade in front of the surface's plane over the poses qs; < 0 = behind it."""
-        tcp, blade, _ = self._kin.path(qs)
-        return -blade_depth(self._window, tcp, blade).max()
+    def _problems(self, t, q):
+        """Why safety refuses this transfer, "" if it does not."""
+        return "; ".join(check_transfer(t, q, self._window, self._limits, self._kin))
 
     def _plan_transfer(self, start, goal):
         """Collision-free timed trajectory from MoveIt, slowed down to transfer_speed. The arm does not move here.
@@ -283,27 +284,28 @@ class ArmExecutor:
             for j, x in zip(JOINTS, goal, strict=True)])]
         r.max_velocity_scaling_factor = r.max_acceleration_scaling_factor = JOINT_SPEED_SCALE
         r.allowed_planning_time, r.num_planning_attempts = PLANNING_TIME, 4      # MoveIt combines 4 into a shorter one
-        best, why = None, ""
-        for _ in range(PLANS):                             # the fastest one is the one with the shortest way of the TCP
+        good, why, deadline = [], "", time.monotonic() + PLANNING_BUDGET
+        while len(good) < GOOD_PLANS and time.monotonic() < deadline and self._stopped is None:
             handle = _wait(self._move_group.send_goal_async(request), 5.0, "MoveIt planning")
             if not handle.accepted:
                 raise ArmError("MoveIt rejected the planning request")
             result = _wait(handle.get_result_async(), PLANNING_TIME + 5.0, "MoveIt planning").result
             trajectory = result.planned_trajectory.joint_trajectory
             if result.error_code.val != MoveItErrorCodes.SUCCESS:
-                why = f"MoveIt says {_ERROR_NAMES.get(result.error_code.val, result.error_code.val)}"
+                why = why or f"MoveIt says {_ERROR_NAMES.get(result.error_code.val, result.error_code.val)}"
                 continue
             self._slow_down(trajectory)
-            problems = check_transfer([_seconds(p.time_from_start) for p in trajectory.points],
-                                      [p.positions for p in trajectory.points], self._window, self._limits, self._kin)
+            problems = self._problems([_seconds(p.time_from_start) for p in trajectory.points],
+                                      [p.positions for p in trajectory.points])
             if problems:
-                why = "; ".join(problems)
-            elif best is None or _duration(trajectory) < _duration(best):
-                best = trajectory
-        if best is None:
-            raise ArmError(f"no transfer found in {PLANS} plans, the last one: {why} (is the start or the end too close to "
-                           "the surface, its frame or the stand?)")
-        return best
+                why = problems
+            else:
+                good.append(trajectory)
+        self._check_not_stopped("transfer")
+        if not good:
+            raise ArmError(f"no transfer found in {PLANNING_BUDGET:.0f} s, for example: {why} (is the start or the end too "
+                           "close to the surface, its frame or the stand?)")
+        return min(good, key=_duration)                    # the fastest one: the TCP has the shortest way
 
     def _slow_down(self, trajectory):
         """In place: the same path with the time stretched wherever the TCP would be faster than transfer_speed. The
