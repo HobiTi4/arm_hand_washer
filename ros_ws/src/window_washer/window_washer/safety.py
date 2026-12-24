@@ -16,7 +16,7 @@ import numpy as np
 
 from window_washer.contact_force import JOINTS
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import LANE, MOVING_STATES, SEARCHING, WAIT_CONFIRM, parse_state
+from window_washer.topics import BACK_OFF, LANE, MOVING_STATES, SEARCHING, WAIT_CONFIRM, parse_state
 
 # --- joints
 JOINT_MARGIN = 0.05           # [rad] kept from every joint limit
@@ -41,6 +41,7 @@ CLOCK_STEP = 0.1              # [s] time stamps and reception differ by more: th
 # ESTIMATE jump by up to 350 N for 1-3 ms, i.e. one sample: the median drops it, a low-pass would let it trip the limit.
 FORCE_FILTER = 0.1            # [s] ...
 FORCE_SAMPLES = 5             # ... and at least so many values, for a low rate
+BACK_OFF_MARGIN = 1.1         # the force and the depth at the start of BACK_OFF may be exceeded by this factor
 DEPTH_MARGIN = 0.003          # [m] measured depth allowed beyond max_press_depth
 JOINT_STATES_TIMEOUT = 0.3    # [s]
 FORCE_TIMEOUT = 0.5           # [s] without a force estimate = there is none
@@ -296,6 +297,7 @@ class Watchdog:
         self.limits, self.kin = limits, kin
         self.state = None
         self.press_depth = None            # of the confirmed plan; None = not known
+        self._back_off = None              # while the state's detail is BACK_OFF: first force and depth of it
         self.latest_window = None
         self._forceless_ticks = math.inf   # since the last force estimate
         self._reset()
@@ -323,8 +325,16 @@ class Watchdog:
         if self.state == WAIT_CONFIRM:
             depth = re.search(r"press_depth\s*[=:]\s*([-+]?[0-9.]+)", detail)
             self.press_depth = float(depth[1]) if depth else None
+        self._back_off = {} if detail == BACK_OFF else None
         if self.active != was_active:
             self._reset()
+
+    def _over(self, name, value, limit):
+        """value > limit. An arm that was stopped because of a limit still exceeds it when it goes back from the surface:
+        then the value may start above the limit, but not grow."""
+        if self._back_off is not None:
+            limit = max(limit, BACK_OFF_MARGIN * self._back_off.setdefault(name, value))
+        return value > limit
 
     def on_window(self, window):
         problems = check_window(window)
@@ -351,7 +361,7 @@ class Watchdog:
         if len(forces) < FORCE_SAMPLES:
             return
         self.force = float(np.median([f for _, f in forces]))
-        if abs(self.force) > self.limits.max_contact_force:
+        if self._over("force", abs(self.force), self.limits.max_contact_force):
             self.raise_alarm(f"contact force {self.force:.0f} N, limit {self.limits.max_contact_force:.0f} N")
 
     def on_joints(self, now, stamp, q, qd=None):
@@ -372,7 +382,7 @@ class Watchdog:
             track.popleft()
         if self.window is not None:
             depth, limit = blade_depth(self.window, tcp, blade), self.limits.max_press_depth + DEPTH_MARGIN
-            if depth > limit:
+            if self._over("depth", depth, limit):
                 self.raise_alarm(f"blade {1000 * depth:.1f} mm behind the surface, limit {1000 * limit:.1f} mm")
         dt, dt_stamps = now - track[0][0], track[-1][1] - track[0][1]
         if dt >= SPEED_WINDOW - 1e-6:

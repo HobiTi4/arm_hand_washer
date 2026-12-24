@@ -9,7 +9,7 @@ import yaml
 from example_lanes import PRESS_STARTS, VIAS, WINDOW, make_lane, make_plan, make_transfer
 from window_washer import safety, topics
 from window_washer.safety import Limits, SafetyModel, Watchdog, check_plan, check_transfer, check_window
-from window_washer.topics import LANE, TRANSFER, format_state
+from window_washer.topics import BACK_OFF, LANE, TRANSFER, format_state
 from window_washer.window import matrix_from_quat_xyzw
 
 POC = Path(__file__).resolve().parents[1] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
@@ -230,6 +230,22 @@ def test_force_spikes_are_ignored_and_an_overload_is_not(rate, longest):
         took.append(run.now - start)
     print(f"{rate:.0f} Hz: a 60 N overload is reported after {np.mean(took):.3f} s, at most {max(took):.3f} s")
     assert "contact force" in run.alarm and max(took) < longest
+
+
+def test_the_way_back_may_start_over_the_limit_that_stopped_the_arm():
+    for force, reason in (([45.0] * 60 + [30.0] * 20, None), (np.linspace(45, 60, 100), "contact force 5"), ([-45.0] * 60, None)):
+        run = Run()
+        run.dog.on_state("STOPPED: contact force 45 N, limit 35 N")
+        run.dog.on_state(f"TRANSFER: {BACK_OFF}")
+        for f in force:
+            run.step(off_glass(), f)
+        assert (run.alarm is None) if reason is None else (reason in run.alarm)
+    run = Run()
+    run.dog.on_state(f"TRANSFER: {BACK_OFF}")
+    run.dog.on_state("TRANSFER")                                             # the way back has ended: the usual limit again
+    for _ in range(60):
+        run.step(off_glass(), 36.0)
+    assert "limit 35 N" in run.alarm
 
 
 def test_alarm_stays_until_the_run_has_stopped():

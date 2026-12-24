@@ -41,7 +41,7 @@ from window_washer.safety import SafetyModel, blade_depth, check_plan, check_ret
 from window_washer.safety_monitor import read_limits
 from window_washer.simple_paths import joint_line, straight_back
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import (DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_STATES, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE,
+from window_washer.topics import (BACK_OFF, DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_STATES, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE,
                                   PLAN_MARKERS_TOPIC, PLANNING, RESET_SERVICE, SEARCHING, START_SERVICE, STATE_TOPIC, STOP_TOPIC,
                                   STOPPED, TRANSFER, WAIT_CONFIRM, format_state)
 from window_washer.window import Window, quat_xyzw_from_matrix
@@ -254,22 +254,30 @@ class WipeScenario(Node):
         tcp, blade, _ = self.safety.fk(self.arm.current_q())
         return np.inf if self.window is None else -blade_depth(self.window, tcp, blade)
 
-    def back_off(self):
-        """If the last run was stopped with the blade on or near the surface: slowly straight back from it."""
-        gap, why = self.gap(), ""
-        if gap >= NEAR:
-            return
-        self.get_logger().info(f"the blade is {1000 * gap:.0f} mm in front of the surface: straight back first")
+    def leave_surface(self, state):
+        """Begins a phase with motion: publishes `state`. If the last run was stopped with the blade on or near the surface, the
+        arm first goes slowly straight back from it."""
+        gap = self.gap()
+        if gap < NEAR:
+            self.get_logger().info(f"the blade is {1000 * gap:.0f} mm in front of the surface: straight back first")
+            self.set_state(state, BACK_OFF)                 # safety_monitor: the force may still be over the limit that stopped the arm
+            path = self.way_back(gap)
+            if path:
+                self.arm.run_path(*path, "way back from the surface")
+        self.set_state(state)
+
+    def way_back(self, gap):
+        """(t, q) straight back from the surface, None if the long way is not free but a transfer may start here."""
+        why = ""
         for back in BACK:
             if gap > back - 0.002:
-                return                                      # the longer way is not free, but a transfer may start here
+                return None
             try:
                 t, q = straight_back(self.window, self.arm.current_q(), self.kinematics, back - gap)
                 self.check_path(q, check_retreat(t, q, self.window, self.limits, self.safety))
+                return t, q
             except (ArmError, ValueError) as e:
                 why = e
-            else:
-                return self.arm.run_path(t, q, "way back from the surface")
         raise ArmError(f"the blade is {1000 * gap:.0f} mm in front of the surface and the arm cannot go straight back: {why}. "
                        "Move it by hand, best to home_q")
 
@@ -282,8 +290,7 @@ class WipeScenario(Node):
 
     def search(self):
         """The arm goes through the view poses until window_gate publishes a window that is newer than the last one."""
-        self.set_state(SEARCHING)
-        self.back_off()
+        self.leave_surface(SEARCHING)
         old = self.window_stamp
         for name in (PERCEPTION_RESET_SERVICE, NEW_SEARCH_SERVICE):
             done, why = self.call(name)
@@ -362,8 +369,7 @@ class WipeScenario(Node):
             if state == LANE and force_known:               # the arm stands at the approach pose
                 force_known = self.zero_force(contact)
             self.set_state(state, detail)
-        self.set_state(TRANSFER)
-        self.back_off()
+        self.leave_surface(TRANSFER)
         force_known = self.zero_force(contact)
         self.arm.run_plan(self.plan, on_motion)
         self.set_state(TRANSFER)

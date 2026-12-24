@@ -1,0 +1,125 @@
+"""The wiping scenario on fake hardware with MoveIt, a small window 0.8 m away and the blade 2 cm off it: refusals while parts are
+missing, stops in every phase, and a complete run after them. Rules without an arm: ros_ws/src/window_washer/test."""
+import os
+import signal
+import subprocess
+import time
+
+import numpy as np
+import pytest
+from make_scene import make_scene
+from scenario_rig import HOME, Rig, node_command
+from window_washer.run_log import parse_plan
+from window_washer.safety import SafetyModel, blade_depth
+from window_washer.topics import STOP_TOPIC, WAIT_CONFIRM
+from window_washer.window import Window
+
+DEPTH = -0.02
+# faster than the arm may ever be, to keep the test short
+FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.2, max_tcp_speed=0.4, max_joint_speed=2.0)
+
+
+@pytest.fixture
+def rig(ros, out_dir):
+    r = Rig(ros, out_dir / "wipe_scenario.log")
+    try:
+        yield r
+    finally:
+        r.close()
+
+
+def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
+    import simlib
+    scene = make_scene(tmp_path, "window", distance=0.8, width=0.5, height=0.4)
+    window, kin = Window.from_yaml(scene.window), SafetyModel(simlib.TOOL_XML)
+
+    def gaps(since, until=np.inf):
+        """Distance of the blade from the surface over the joint states of that time."""
+        q = [q for t, q in list(rig.joints) if since <= t <= until]
+        tcp, blade, _ = kin.path(q)
+        return -blade_depth(window, tcp, blade)
+
+    # --- parts that are missing are named one by one, and nothing moves
+    rig.run("arm", ["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"])
+    rig.scenario(scene_file=scene.surroundings, **FAST)
+    rig.bring_home()
+    still = time.monotonic()
+    rig.wait_for("IDLE", 30)
+    rig.refused("must come from exactly one node, not 0")
+    rig.run("window", node_command("window_source", window_file=scene.window))
+    rig.wait_until(lambda: rig.node.count_publishers("/window") == 1)
+    rig.refused("safety_monitor does not run")
+    rig.run("safety", node_command("safety_monitor", **FAST))
+    rig.wait_until(lambda: rig.node.count_publishers(STOP_TOPIC) >= 2)                  # the operator's and the monitor's
+    rig.refused("is not in MoveIt's scene")
+    rig.run("objects", node_command("scene_objects", scene_file=scene.surroundings))
+    (controller,) = pids("controller_manager/ros2_control_node")
+    os.kill(controller, signal.SIGSTOP)
+    time.sleep(0.5)
+    rig.refused("no joint states")
+    os.kill(controller, signal.SIGCONT)
+    assert rig.moved_since(still) < 1e-6
+
+    # --- a stop while it plans
+    rig.start_when_ready()
+    rig.wait_for("PLANNING", 5)
+    time.sleep(1.0)
+    took = [rig.stopped_after("stop while planning")]
+    ok, message = rig.call("/wipe/start")
+    assert not ok and "stop while planning" in message
+    rig.reset()
+    assert rig.wait_for("IDLE", 1)
+
+    # --- a stop in a transfer
+    rig.start()
+    plan = parse_plan(rig.wait_for(WAIT_CONFIRM, 60).partition(": ")[2])
+    assert plan["press_depth"] == DEPTH and plan["coverage"] > 0.7
+    assert rig.moved_since(still) < 1e-6                                                # planning never moves the arm
+    rig.start()
+    rig.wait_until(lambda: np.abs(rig.q - HOME).max() > 0.1, 60)
+    assert rig.state == "TRANSFER"
+    t = time.monotonic()
+    took.append(rig.stopped_after("stop in a transfer"))
+    rest = [rig.rest_after(t)]
+    rig.reset()
+
+    # --- a stop in a lane; the next motion goes straight back
+    rig.start()
+    rig.wait_for(WAIT_CONFIRM, 60)
+    rig.start()
+    rig.wait_for("LANE: 0", 60)
+    time.sleep(1.5)
+    t = time.monotonic()
+    took.append(rig.stopped_after("stop in a lane"))
+    rest.append(rig.rest_after(t))
+    held = rig.q
+    near = gaps(time.monotonic() - 0.2)[-1]
+    assert near == pytest.approx(-DEPTH, abs=0.002)
+    rig.reset()
+    rig.start()
+    rig.wait_for(WAIT_CONFIRM, 60)
+    assert np.abs(rig.q - held).max() < 1e-6                                            # neither reset nor planning moved it
+    t = time.monotonic()
+    rig.start()
+    rig.wait_until(lambda: gaps(time.monotonic() - 0.2)[-1] > 0.049, 20)
+    tcp, _, _ = kin.path([q for s, q in list(rig.joints) if s > t])
+    way = tcp - tcp[0]
+    sideways = np.linalg.norm(way - np.outer(way @ window.normal, window.normal), axis=1)
+    assert np.all(sideways[way @ window.normal < 0.028] < 0.001) and np.diff(gaps(t))[:10].min() > -1e-4
+
+    # --- and this run goes on to its end
+    rig.wait_for("DONE", 150)
+    assert np.abs(rig.q - HOME).max() < 0.011
+    states = [s for _, s in rig.states]
+    last = states[len(states) - 1 - states[::-1].index("PLANNING"):]
+    lanes = [s for s in last if s.startswith("LANE")]
+    assert [s for s in last if not s.startswith("WAIT")] == ["PLANNING", "TRANSFER", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"]
+    begin = rig.states[len(states) - 1 - states[::-1].index("LANE: 0")][0]
+    assert gaps(begin).min() > -DEPTH - 0.002                                           # never closer than the plan says
+    print(f"\nSTOPPED after {np.round(took, 3)} s (planning, transfer, lane), arm at rest after {np.round(rest, 3)} s; {len(lanes)} "
+          f"lanes, coverage {plan['coverage']:.2f}, run of {rig.states[-1][0] - begin:.0f} s")
+    assert max(took) < 0.5 and max(rest) < 0.5
+
+
+def pids(executable):
+    return [int(p) for p in subprocess.run(["pgrep", "-f", f"lib/{executable}"], capture_output=True, text=True).stdout.split()]

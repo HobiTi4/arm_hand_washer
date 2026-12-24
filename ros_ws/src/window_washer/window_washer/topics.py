@@ -27,6 +27,7 @@ TRANSFER = "TRANSFER"                   # collision-free motion off the surface
 LANE = "LANE"                           # detail: lane index, from 0
 DONE = "DONE"
 STOPPED = "STOPPED"                     # detail: the reason
+BACK_OFF = "straight back from the surface"             # detail of SEARCHING or TRANSFER: the first motion after a stop near it
 MOVING_STATES = (SEARCHING, TRANSFER, LANE)             # the arm may move: safety_monitor and run_recorder are active
 
 PLAN_MARKERS_TOPIC = "/wipe/plan_markers"   # visualization_msgs/MarkerArray, latched: the plan, shown by config/wipe.rviz

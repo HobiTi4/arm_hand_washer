@@ -90,6 +90,16 @@ class Rig:
         ok, message = self.call(START_SERVICE)
         assert ok, message
 
+    def start_when_ready(self, timeout=60.0):
+        """The first start: refused until every node has found the others."""
+        end = time.monotonic() + timeout
+        while True:
+            ok, message = self.call(START_SERVICE)
+            if ok:
+                return
+            assert time.monotonic() < end, message
+            time.sleep(0.5)
+
     def reset(self):
         ok, message = self.call(RESET_SERVICE)
         assert ok, message
@@ -102,10 +112,12 @@ class Rig:
         assert self.states[-1][1] == before
         return message
 
-    def stop(self, reason):
+    def stopped_after(self, reason):
+        """Publish a stop once; returns the seconds until the state says so."""
         t = time.monotonic()
         self.stop_pub.publish(self.String(data=reason))
-        return t
+        assert reason in self.wait_for(STOPPED, 5)
+        return self.states[-1][0] - t
 
     @property
     def state(self):
@@ -119,6 +131,12 @@ class Rig:
             assert text.startswith(STOPPED) or self.state != STOPPED, self.states[-1][1]
             time.sleep(0.02)
         return self.states[-1][1]
+
+    def wait_until(self, condition, timeout=20.0):
+        end = time.monotonic() + timeout
+        while not condition():
+            assert time.monotonic() < end and self.state != STOPPED, f"state {self.states[-1:]}"
+            time.sleep(0.01)
 
     # --- the arm
 
