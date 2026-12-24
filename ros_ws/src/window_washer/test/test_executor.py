@@ -102,8 +102,8 @@ def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
     assert np.allclose([p.positions for p in points], LANE.q)
     assert np.allclose([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points], LANE.t)
     assert np.allclose([p.velocities for p in points], np.outer([0, 0.05, 0.05, 0.05, 0], np.ones(7)))
-    # after a freeze of the computer the controller must abort, not jump: 0.3 s of motion + 0.01 rad, start "now"
-    assert np.allclose([x.position for x in controller.goal.path_tolerance], 0.05 * 0.3 + 0.01)
+    # after a freeze of the computer the controller must abort, not jump: max_lag of motion + 0.005 rad, start "now"
+    assert np.allclose([x.position for x in controller.goal.path_tolerance], 0.05 * 0.15 + 0.005)
     assert controller.trajectory.header.stamp.sec == 0
 
 
@@ -117,7 +117,8 @@ def test_rejected_goal(rig):
 
 
 @pytest.mark.parametrize("error, reason", [(FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED, "computer froze.* or the arm is blocked"),
-                                           (FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED, "ended by the controller .*tolerance")])
+                                           (FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED, "computer froze"),
+                                           (FollowJointTrajectory.Result.INVALID_GOAL, "ended by the controller .*tolerance")])
 def test_goal_aborted_by_the_controller(rig, error, reason):
     controller, arm = rig
     controller.ends, controller.error = "abort", error
