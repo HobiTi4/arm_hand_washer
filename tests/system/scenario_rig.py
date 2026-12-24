@@ -104,13 +104,17 @@ class Rig:
         ok, message = self.call(RESET_SERVICE)
         assert ok, message
 
-    def refused(self, reason):
-        """The start is refused with this reason, and the state stays."""
-        before = self.states[-1][1]
-        ok, message = self.call(START_SERVICE)
-        assert not ok and reason in message, message
-        assert self.states[-1][1] == before
-        return message
+    def refused(self, reason, timeout=15.0):
+        """The start is refused with this reason, and the state stays. Asks again meanwhile: the scenario may discover a node that
+        was just started later than this one does, but no start may ever be accepted."""
+        before, end = self.states[-1][1], time.monotonic() + timeout
+        while True:
+            ok, message = self.call(START_SERVICE)
+            assert not ok and self.states[-1][1] == before, message
+            if reason in message:
+                return
+            assert time.monotonic() < end, message
+            time.sleep(0.3)
 
     def stopped_after(self, reason):
         """Publish a stop once; returns the seconds until the state says so."""
