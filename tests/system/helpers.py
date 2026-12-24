@@ -82,21 +82,3 @@ def lane_path(m, d, window, u, v_top, v_bottom, depth, q0, speed=0.05, approach_
             path.append((t, q))
             t += dt
     return path
-
-
-def run_path(m, d, path, sample, rate=100):
-    """Follow the timed joint path in MuJoCo with a stiff arm: pd_gravity plus the contact torques fed forward, so the
-    blade force does not push the arm back (the real arm is a stiff position servo). Calls sample(t, d) at `rate` Hz."""
-    t, q = np.array([p[0] for p in path]), np.array([p[1] for p in path])
-    qd = np.gradient(q, t, axis=0)
-    at = lambda x, s: np.array([np.interp(s, t, c) for c in x.T])
-    every = round(1 / rate / m.opt.timestep)
-    d.qpos[:], d.qvel[:] = 0.0, 0.0
-    d.qpos[:7] = q[0]
-    mujoco.mj_forward(m, d)
-    for k in range(int((t[-1] - t[0]) / m.opt.timestep)):
-        s = t[0] + k * m.opt.timestep
-        d.ctrl[:7] = simlib.pd_gravity(m, d, at(q, s), at(qd, s)) - d.qfrc_constraint[:7]
-        mujoco.mj_step(m, d)
-        if k % every == 0:
-            sample(s, d)

@@ -93,7 +93,7 @@ def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
     robot.move(30)
     robot.say("PLANNING")
     robot.say(WAIT_CONFIRM, format_plan(0.005, 0.9, ["lane 1: bottom out of reach"]))
-    robot.move(20)                                             # the arm waits: no samples
+    robot.move(20)                                             # the arm should stand still now: the record shows if not
     robot.say("TRANSFER")
     robot.move(20)
     robot.say(LANE, 0)
@@ -104,10 +104,8 @@ def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
     robot.say(STOPPED, "force 40 N")
     robot.move(20, force=False)
     wait_for(lambda: list(tmp_path.glob("*/run.npz")))
-    robot.say("TRANSFER")                                      # a second run gets its own folder
-    wait_for(lambda: len(list(tmp_path.iterdir())) == 2)
 
-    info, x = load_run(sorted(tmp_path.iterdir())[0], simlib.TOOL_XML)
+    info, x = load_run(next(tmp_path.iterdir()), simlib.TOOL_XML)
     assert info["result"] == STOPPED and info["reasons"] == ["force 40 N"]
     assert info["plan"] == dict(press_depth=0.005, coverage=0.9, notes="lane 1: bottom out of reach")
     t_event = {text.split(":")[0]: t for t, text in info["events"]}
@@ -116,14 +114,34 @@ def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
         "TRANSFER", "LANE: 0", "/wipe/stop: force 40 N", "STOPPED: force 40 N"]
     assert info["parameters"]["wipe_speed"] == 0.04 and info["window"]["position"] == pytest.approx([0.75, 0, 0.45])
     t, lane, n = x["t"], x["lane"], len(x["t"])
-    assert 165 <= n <= 170 and 0 <= t[0] < 0.5 and np.all(np.diff(t) > 0)
-    assert not np.any((t > t_event["PLANNING"]) & (t < t_event["TRANSFER"]))
+    assert 185 <= n <= 190 and 0 <= t[0] < 0.5 and np.all(np.diff(t) > 0)
+    assert np.sum((t > t_event["WAIT_CONFIRM"]) & (t < t_event["TRANSFER"])) == pytest.approx(20, abs=2)
     assert np.sum(lane == 0) == pytest.approx(100, abs=3) and set(lane) == {-1, 0}
     assert np.all(lane[(t > t_event["LANE"]) & (t < t_event["STOPPED"])] == 0) and np.all(lane[-15:] == -1)
     assert np.allclose(x["tau"], np.arange(7.0)) and np.allclose(x["q"][:, 1:], simlib.WORK_Q[1:])      # joint order
     i = np.flatnonzero(lane == 0)[5:45]                        # not the first ones: before them there was no force for 0.2 s
     assert np.allclose(x["force_true"][i], 18.0) and np.allclose(x["force_est"][i], 17.0)
     assert np.isnan(x["force_true"][-20:]).all() and np.isnan(x["force_est"][-20:]).all()       # old values are not kept
+
+
+def test_a_stop_right_after_done_is_the_result(robot, recorder, tmp_path):
+    robot.say("TRANSFER")
+    robot.wait_for_recorder()
+    robot.say("DONE")
+    robot.say(STOPPED, "force 40 N")
+    robot.say("IDLE")
+    wait_for(lambda: list(tmp_path.glob("*/run.npz")))
+    info, _ = load_run(next(tmp_path.iterdir()), simlib.TOOL_XML)
+    assert info["result"] == STOPPED and info["reasons"] == ["force 40 N"]
+    assert [text for _, text in info["events"]] == ["TRANSFER", "DONE", "STOPPED: force 40 N", "IDLE"]
+    robot.say("TRANSFER")                                      # the next run gets its own folder
+    wait_for(lambda: len(list(tmp_path.iterdir())) == 2)
+
+
+def test_a_folder_that_cannot_be_written_fails_before_the_run(ros):
+    out = subprocess.run(["ros2", "run", "window_washer", "run_recorder", "--ros-args", "-p", "runs_dir:=/proc/nope"],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode != 0 and "/proc/nope" in out.stderr
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGKILL])

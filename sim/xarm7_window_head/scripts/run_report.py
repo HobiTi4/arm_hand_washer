@@ -2,14 +2,18 @@
 """What happened in a wiping run: python run_report.py <run folder>   (written by run_recorder, format in run_log.py)
 
 Writes into the folder: report.png (one page), report.json (the numbers), run.gif (the arm replayed in MuJoCo).
+People decide on the next run by this page, so it must never look better than what happened: whatever is not known or not
+as planned is said in the red lines at the top (find_problems).
 
-How it is counted (from the last WAIT_CONFIRM on: the search for the window before it is not shown)
-  lane      the state is LANE and the blade slides down the surface at the planned depth: TCP within LANE_TOL of
-            press_depth, moving down. So approach and retract do not count, nor does a lane that is only commanded.
-  contact   force above a threshold near the surface: the simulated force if recorded, else the estimate (averaged over
-            EST_WINDOW, it is noisy), else unknown: then the lanes are taken as wiped and the report says so.
-  wiped     area swept by the blade during contact in the state LANE; in a dry run (press_depth < 0) during the lanes.
+How it is counted
+  lane      the state is LANE and the blade slides down the surface, so a lane that is only commanded does not count.
+  contact   force above a threshold: the simulated force if recorded, else the estimate (averaged over EST_WINDOW, it is
+            noisy; the threshold is above its error from joint friction), else unknown: then the lanes are taken as wiped.
+            Never judged by the distance to /window: that may be the thing that is wrong.
+  wiped     area swept by the whole width of the blade during contact in the state LANE; in a dry run (press_depth < 0)
+            the area the blade passed in the lanes.
   force     statistics over the lanes, so a blade that loses the surface in a lane counts as 0 N and is not left out.
+The map and the curves begin with the first motion after the plan was confirmed; the problems cover the whole record.
 """
 import json
 import math
@@ -27,18 +31,21 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "ros_ws" / "src" / "window_washer"))
-from window_washer.run_log import load_run, window_from_dict  # noqa: E402
+from window_washer.contact_force import ArmModel  # noqa: E402
+from window_washer.run_log import END_STATES, load_run, states_at, window_from_dict  # noqa: E402
 from window_washer.strokes import BLADE_LENGTH  # noqa: E402
-from window_washer.topics import DONE, STOP_TOPIC, STOPPED, WAIT_CONFIRM  # noqa: E402
+from window_washer.topics import DONE, LANE, PLANNING, STOP_TOPIC, STOPPED, TRANSFER, WAIT_CONFIRM, parse_state  # noqa: E402
 
 TOOL_XML = ROOT / "sim" / "xarm7_window_head" / "mjcf" / "xarm7_tool.xml"
 BAND = (15.0, 25.0)            # [N] the wanted force
-CONTACT_TRUE, CONTACT_EST = 1.0, 5.0       # [N] contact threshold for the simulated force and for the estimate
+CONTACT_TRUE, CONTACT_EST = 1.0, 12.0      # [N] contact threshold; joint friction alone gives an estimate of up to ~11 N
 EST_WINDOW = 0.25              # [s]
-NEAR = 0.03                    # [m] farther from the surface nothing counts as contact (the estimate feels fast motions)
-LANE_TOL = 0.005               # [m]
 SLIDE_SPEED = 0.01             # [m/s] slower is pressing on or lifting off, not wiping
 EDGE = 0.1                     # [s]
+MAX_GAP = 0.2                  # [s] between two joint states; over a longer gap nothing is known
+DEPTH_TOL = 0.002              # [m] off the planned depth in a lane
+ONE_END = 0.04                 # [m] centre of force this far from the middle of the blade: it presses with one end
+STILL = 0.02                   # [rad/s] a joint faster than this moves
 FRAME = 0.05                   # [m] the frame around the surface, for the closest distance
 PIXELS = 1000                  # map pixels per metre
 
@@ -64,14 +71,14 @@ def velocity(t, x, half=0.05):
     return (at(b) - at(a)) / (b - a)[:, None]
 
 
-def swept(window, ends, mask):
+def swept(window, t, ends, mask):
     """Boolean map (row 0 = top, column 0 = left as seen from the robot) of the area the blade sweeps while mask holds.
     ends: (n, 2, 3) both blade ends in window coordinates."""
     w, h = round(window.width * PIXELS), round(window.height * PIXELS)
     img = Image.new("1", (w, h))
     draw = ImageDraw.Draw(img)
     px = np.stack([ends[..., 0] * PIXELS + w / 2, h / 2 - ends[..., 1] * PIXELS], axis=-1) - 0.5
-    for i in np.flatnonzero(mask[:-1] & mask[1:]):
+    for i in np.flatnonzero(mask[:-1] & mask[1:] & (np.diff(t) <= MAX_GAP)):
         draw.polygon([*map(tuple, (px[i, 0], px[i, 1], px[i + 1, 1], px[i + 1, 0]))], fill=1)
     return np.array(img)
 
@@ -85,71 +92,88 @@ def best_force(true, est):
     return None, np.full(len(true), np.nan), np.nan
 
 
+def centre_of_force(data, samples):
+    """Where along the blade it presses [m from the middle], from the joint torques: the median over the samples."""
+    arm = ArmModel(str(TOOL_XML))
+    w = np.array([arm.wrench(data["q"][i], data["tau"][i], data["qd"][i]) for i in samples])
+    return float(np.median(-w[:, 4] / w[:, 2]))
+
+
 def find_problems(info, n, a):
-    """What a person has to know first, as short sentences."""
-    source, dry, peak, fastest = a["source"], n["dry_run"], n["peak_force"], n["max_tcp_speed"]
-    max_force, max_speed = (info["parameters"].get(k, np.inf) for k in ("max_contact_force", "max_tcp_speed"))
-    problems = []
-    if info["result"] != DONE:
-        problems.append("; ".join([info["result"], *info["reasons"]]))
-    if info["plan"]["press_depth"] is None:
-        problems.append("press_depth of the plan is not in the record, taken from the motion")
-    if not dry and source is None:
-        problems.append("no force data: contact is assumed in the lanes, not measured")
-    touch = a["contact"] & (dry | (a["lane"] < 0))
-    if touch.any() and (dry or source == "simulated"):         # between lanes the estimate is too rough to say this
-        problems.append(f"the blade touched the surface {'in a dry run' if dry else 'between the lanes'}: "
-                        f"{source} force up to {a['force'][touch].max():.0f} N")
-    lost = np.mean(~a["contact"][a["inside"]]) if a["inside"].any() and source and not dry else 0
-    if lost > 0.01:
-        what = "no contact" if source == "simulated" else f"estimated force below {a['threshold']:.0f} N"
-        problems.append(f"{what} in {100 * lost:.0f} % of the lane time")
-    if peak is not None and peak > max_force:
-        problems.append(f"{source} force up to {peak:.0f} N, the limit is {max_force:.0f} N")
-    if fastest > 1.05 * max_speed:
-        problems.append(f"TCP speed up to {1000 * fastest:.0f} mm/s, the limit is {1000 * max_speed:.0f} mm/s")
-    if not n["lanes"]:
-        problems.append("no lane was wiped")
-    return problems
+    """What a person has to know first, as short sentences. Comparisons with nan (unknown) are false."""
+    source, dry, lanes, inside, contact = a["source"], n["dry_run"], n["lanes"], a["inside"], a["contact"]
+    unknown = lambda x: np.nan if x is None else x
+    number = lambda x: 0.0 if not len(x) else float(np.nanmax(x))
+    max_force, max_speed = (info["parameters"].get(k) for k in ("max_contact_force", "max_tcp_speed"))
+    planned, share = unknown(n["planned_coverage"]), n["force"]["share_in_band"] if n["force"] else np.nan
+    lost = np.mean(~contact[inside]) if inside.any() and source and not dry else 0.0
+    in_lane, over = a["lane"] >= 0, np.isin(a["state"], END_STATES)
+    # between the lanes the estimate is too rough to call it contact; a run that ends in a lane ends on the surface
+    touch = contact & (in_lane | (source == "simulated")) & (dry | ~(in_lane | over))
+    stands = np.isin(a["state"], (PLANNING, WAIT_CONFIRM)) & (a["since"] > 0.5)
+    gap = float(np.diff(a["t"]).max())
+    checks = [
+        (info["result"] != DONE or info["reasons"], "; ".join([info["result"], *info["reasons"]])),
+        (touch.any(), f"{'THE BLADE TOUCHED THE SURFACE IN A DRY RUN' if dry else 'the blade touched the surface between the lanes'}: "
+                      f"{source} force up to {number(a['force'][touch]):.0f} N"),
+        (unknown(n["peak_force"]) > unknown(max_force), f"{source} force up to {unknown(n['peak_force']):.0f} N, the limit is "
+                                                        f"{unknown(max_force):.0f} N"),
+        (n["max_tcp_speed"] > 1.05 * unknown(max_speed), f"TCP speed up to {1000 * n['max_tcp_speed']:.0f} mm/s, the limit is "
+                                                         f"{1000 * unknown(max_speed):.0f} mm/s"),
+        (None in (max_force, max_speed), "limits not known: the recorder ran without the parameter file"),
+        (number(a["joint_speed"][stands]) > STILL, f"the arm moved while it had to wait, up to {number(a['joint_speed'][stands]):.2f} rad/s"),
+        (source is None, "no force data: " + ("a touch would not be seen" if dry else "contact is assumed in the lanes, not measured")),
+        (lost > 0.01, f"{'no contact' if source == 'simulated' else f'estimated force below {CONTACT_EST:.0f} N'} in "
+                      f"{100 * lost:.0f} % of the lane time"),
+        (share < 0.9, f"only {100 * share:.0f} % of the lane time with {BAND[0]:.0f}-{BAND[1]:.0f} N"),
+        (abs(unknown(n["centre_of_force"])) > ONE_END, f"the blade presses with one end ({1000 * abs(unknown(n['centre_of_force'])):.0f} mm "
+                                                       "from the middle), the map counts its whole width"),
+        (n["max_depth_error"] > DEPTH_TOL, f"TCP up to {1000 * n['max_depth_error']:.0f} mm off the planned depth in the lanes"),
+        (not lanes, "no lane was wiped"),
+        (n["coverage"] < planned - 0.05, f"only {100 * n['coverage']:.0f} % covered, the plan was {100 * planned:.0f} %"),
+        (any(text.startswith("/window:") for _, text in info["events"]), "another /window was published during the run"),
+        (gap > MAX_GAP, f"no joint states for {gap:.1f} s"),
+        (info["plan"]["press_depth"] is None, "press_depth of the plan is not in the record, taken from the motion"),
+    ]
+    return [text for bad, text in checks if bad]
 
 
 def analyse(info, data):
-    """(numbers for report.json, arrays for the pictures)"""
-    confirmed = [t for t, text in info["events"] if text.startswith(WAIT_CONFIRM)]
-    if confirmed:
-        data = {k: x[data["t"] >= confirmed[-1]] for k, x in data.items()}
-    if len(data["t"]) < 10 or info["window"] is None:
+    """(numbers for report.json, arrays for the pictures). The arrays cover the whole record, `begin` is where to show it from."""
+    t, states = data["t"], [(when, parse_state(text)[0]) for when, text in info["events"]]
+    confirmed = max((when for when, state in states if state == WAIT_CONFIRM), default=-np.inf)
+    begin = min((when for when, state in states if state in (TRANSFER, LANE) and when >= confirmed), default=np.inf)
+    if np.sum(t >= begin) < 10 or info["window"] is None:
         raise SystemExit(f"run_report: no motion in front of a window in this run: {'; '.join([info['result'], *info['reasons']])}")
-    window, t = window_from_dict(info["window"]), data["t"]
+    window, (state, since, _) = window_from_dict(info["window"]), states_at(info["events"], t)
     rel = (data["tcp_pos"] - window.position) @ window.rotation            # u, v, distance to the surface
     half_blade = BLADE_LENGTH / 2 * data["tcp_rot"][:, :, 0] @ window.rotation
     ends = np.stack([rel - half_blade, rel + half_blade], axis=1)
     v = velocity(t, rel)
     speed = np.linalg.norm(v, axis=1)
-    lane = (data["lane"] >= 0) & (v[:, 1] < -SLIDE_SPEED)
+    in_state = data["lane"] >= 0
+    lane = in_state & (v[:, 1] < -SLIDE_SPEED)
     press_depth = info["plan"]["press_depth"]
     if press_depth is None:
         press_depth = -float(np.median(rel[lane, 2])) if lane.any() else 0.0
     dry = press_depth < 0
-    lane &= np.abs(rel[:, 2] + press_depth) < LANE_TOL
 
     est = smooth(t, data["force_est"], EST_WINDOW)
     source, force, threshold = best_force(data["force_true"], est)
+    contact = np.nan_to_num(force) > threshold
     lanes = []
     for k in np.unique(data["lane"][lane]):
         i = np.flatnonzero(lane & (data["lane"] == k))
         f = force[i][np.isfinite(force[i])]
         lanes.append(dict(index=int(k), u=float(np.median(rel[i, 0])), v_top=float(rel[i[0], 1]), v_bottom=float(rel[i[-1], 1]),
                           t_start=float(t[i[0]]), t_end=float(t[i[-1]]), mean_force=float(f.mean()) if len(f) else None))
-    near = rel[:, 2] < NEAR
-    contact = near & (np.nan_to_num(force) > threshold) if source else lane & (not dry)
-    level = np.digitize(np.nan_to_num(force), BAND)                        # LOW, IN_BAND or HIGH
-    in_state = data["lane"] >= 0
-    wiped = lane if dry else contact & in_state
-    # -1 = not wiped; where lanes overlap, the pass with the right force counts
-    area = np.full(swept(window, ends, wiped).shape, -1)
+    wiped = contact & in_state if source and not dry else lane
+    # LOW, IN_BAND or HIGH; in a dry run any contact is too much
+    level = np.where(contact, HIGH, LOW) if dry else np.digitize(np.nan_to_num(force), BAND)
+    # -1 = not wiped; where lanes overlap, the pass with the right force counts (dry run: the one that touched)
+    area = np.full(swept(window, t, ends, wiped).shape, -1)
     for k in (LOW, HIGH, IN_BAND):
-        area[swept(window, ends, wiped & (level == k))] = k
+        area[swept(window, t, ends, wiped & (level == k))] = k
     # the statistics over the lanes leave out the EDGE seconds in which the blade is pressed on and lifted off
     inside = lane & (np.interp(t - EDGE, t, lane) == 1) & (np.interp(t + EDGE, t, lane) == 1)
     f = force[inside & np.isfinite(force)]
@@ -157,19 +181,24 @@ def analyse(info, data):
     if len(f) and not dry:
         stats = dict(source=source, mean=float(f.mean()), min=float(f.min()), max=float(f.max()), std=float(f.std()),
                      share_in_band=float((level[inside & np.isfinite(force)] == IN_BAND).mean()))
+    pressing = np.flatnonzero(inside & contact & np.isfinite(data["tau"]).all(axis=1) & np.isfinite(data["qd"]).all(axis=1))[::10]
     above = np.all(np.abs(ends[..., :2]) < [window.width / 2 + FRAME, window.height / 2 + FRAME], axis=2)
-    closest = float(ends[..., 2][above].min()) if above.any() else None      # not beside the window
-    where = np.isfinite(force) & (near | (source == "simulated"))              # in the air the estimate means nothing
-    peak = float(force[where].max()) if where.any() else None
 
     numbers = dict(start=info["start"], result=info["result"], reasons=info["reasons"], dry_run=dry,
-                   press_depth=press_depth, duration=float(t[-1] - t[0]), coverage=float((area >= 0).mean()),
+                   press_depth=press_depth, duration=float(t[-1] - begin), coverage=float((area >= 0).mean()),
                    planned_coverage=info["plan"]["coverage"], plan_notes=info["plan"]["notes"],
-                   force=stats, peak_force=peak, closest_blade_distance=closest, max_tcp_speed=float(speed.max()),
-                   max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None, lanes=lanes)
-    arrays = dict(window=window, t=t, q=data["q"], lane=data["lane"], rel=rel, speed=speed, est=est, force=force,
-                  source=source, threshold=threshold, wiped=wiped, level=level, area=area, contact=contact, inside=inside)
+                   force=stats, force_source=source, peak_force=float(np.nanmax(force)) if source else None,
+                   centre_of_force=centre_of_force(data, pressing) if source == "simulated" and len(pressing) else None,
+                   max_depth_error=float(np.abs(rel[inside, 2] + press_depth).max()) if inside.any() else 0.0,
+                   closest_blade_distance=float(ends[..., 2][above].min()) if above.any() else None,       # not beside the window
+                   max_tcp_speed=float(speed.max()), max_tcp_speed_in_lanes=float(speed[inside].max()) if inside.any() else None,
+                   lanes=lanes)
+    arrays = dict(window=window, begin=begin, t=t, q=data["q"], state=state, since=since, lane=data["lane"], rel=rel, speed=speed,
+                  joint_speed=np.abs(velocity(t, data["q"])).max(axis=1), est=est, force=force, source=source, wiped=wiped, level=level,
+                  area=area, contact=contact, inside=inside)
     numbers["problems"] = find_problems(info, numbers, arrays)
+    numbers["cautions"] = [] if source != "estimated" else [
+        "contact and force are only estimated from the joint torques (error ~10 N, sometimes more): check the surface by eye"]
     return numbers, arrays
 
 
@@ -181,14 +210,16 @@ def draw_map(ax, n, a):
     for lane in n["lanes"]:
         ax.annotate("", (lane["u"], lane["v_bottom"]), (lane["u"], lane["v_top"]), arrowprops=dict(arrowstyle="->", color=INK, lw=1.2))
         ax.text(lane["u"], h / 2 + 0.012, str(lane["index"]), ha="center", va="bottom", fontsize=12, color=INK)
-    if n["force"]:
+    if n["dry_run"]:
+        labels = ["passed by the blade", None, "touched the surface" if (a["area"] == HIGH).any() else None, "not passed"]
+    elif n["force_source"]:
         labels = [f"below {BAND[0]:.0f} N", f"{BAND[0]:.0f}-{BAND[1]:.0f} N", f"above {BAND[1]:.0f} N", "not wiped"]
     else:
-        labels = ["passed by the blade" if n["dry_run"] else "passed by the blade, force unknown", None, None, "not passed"]
+        labels = ["passed by the blade, force unknown", None, None, "not passed"]
     ax.legend(handles=[matplotlib.patches.Patch(color=c, label=s) for c, s in zip([*map(tint, COLORS), "0.94"], labels, strict=True) if s],
               loc="upper center", bbox_to_anchor=(0.5, 0), borderaxespad=4.2, ncols=4, frameon=False, fontsize=10, handlelength=1.2, columnspacing=1.2)
     ax.set_title(f"{'Board' if a['window'].kind == 'board' else 'Window'} {w:.2f} x {h:.2f} m, seen from the robot", pad=24, fontsize=12, color=INK)
-    ax.set_xlabel("m from the centre", color=MUTED)
+    ax.set_xlabel(f"m from the centre; the whole {100 * BLADE_LENGTH:.0f} cm blade is counted", color=MUTED)
     ax.tick_params(colors=MUTED)
     for s in ax.spines.values():
         s.set_color(MUTED)
@@ -207,7 +238,7 @@ def draw_times(axes, info, n, a):
         ax.set_axisbelow(True)
         ax.spines[["top", "right", "left"]].set_visible(False)
         ax.tick_params(colors=MUTED, length=0)
-        ax.set_xlim(t[0], t[-1])
+        ax.set_xlim(a["begin"], t[-1])
 
     def reference(ax, y, text):
         ax.axhline(y, color=MUTED, lw=1.2, dashes=(6, 4))
@@ -226,8 +257,7 @@ def draw_times(axes, info, n, a):
         ax_f.legend(loc="lower right", bbox_to_anchor=(1, 1.0), ncols=2, frameon=False, fontsize=10)
     else:
         ax_f.text(0.5, 0.5, "no force data", transform=ax_f.transAxes, ha="center", va="center", fontsize=14, color=MUTED)
-    top = max(40.0, 1.1 * (n["peak_force"] or 0))
-    ax_f.set_ylim(-2, top)
+    ax_f.set_ylim(-2, max(40.0, 1.1 * (n["peak_force"] or 0)))
     if "max_contact_force" in limits:
         reference(ax_f, limits["max_contact_force"], "limit")
     for lane in n["lanes"]:
@@ -238,7 +268,7 @@ def draw_times(axes, info, n, a):
     ax_v.plot(t, 1000 * a["speed"], color=INK, lw=1.4)
     if "max_tcp_speed" in limits:
         reference(ax_v, 1000 * limits["max_tcp_speed"], "limit")
-    ax_v.set_ylim(0)
+    ax_v.set_ylim(0, 1100 * max(limits.get("max_tcp_speed", 0), a["speed"][t >= a["begin"]].max()))
     title(ax_v, "TCP speed, mm/s")
 
     target = -1000 * n["press_depth"]
@@ -246,34 +276,40 @@ def draw_times(axes, info, n, a):
     ax_d.axhline(0, color=MUTED, lw=1.2)
     reference(ax_d, target, f"planned {target:.0f}")
     ax_d.set_ylim(min(-10, target - 10), max(40, 2 * target))
-    title(ax_d, "TCP distance to the surface, mm (below 0: pressed in)")
+    title(ax_d, "TCP distance to /window, mm, from the joint angles (below 0: pressed in)")
     ax_d.set_xlabel("s", color=MUTED)
 
 
 def draw_page(path, info, n, a):
-    fig = plt.figure(figsize=(15, 9.4), facecolor="white")
-    grid = fig.add_gridspec(3, 2, width_ratios=(1, 1.45), left=0.05, right=0.925, top=0.735, bottom=0.115, wspace=0.13, hspace=0.42)
-    kind = f"Dry run, {-1000 * n['press_depth']:.0f} mm off the surface" if n["dry_run"] else f"Wiping run, {1000 * n['press_depth']:.0f} mm press depth"
-    fig.text(0.05, 0.945, f"{kind}: {n['result']}", fontsize=20, weight="bold", color=INK)
-    fig.text(0.945, 0.945, info["start"], fontsize=12, color=MUTED, ha="right")
-    text = textwrap.fill("! " + "   ! ".join(n["problems"]) if n["problems"] else "no problems", 160)
-    fig.text(0.05, 0.935, text, fontsize=12, va="top", color=BAD_COLOR if n["problems"] else MUTED)
-    if n["plan_notes"]:
-        fig.text(0.05, 0.91 - 0.022 * text.count("\n"), f"plan: {n['plan_notes']}", fontsize=11, va="top", color=MUTED)
+    lines = [(f"! {'   ! '.join(n['problems'])}", BAD_COLOR)] if n["problems"] else [("no problems found", MUTED)]
+    lines += [(f"Note: {c}", INK) for c in n["cautions"]] + ([(f"Plan: {n['plan_notes']}", MUTED)] if n["plan_notes"] else [])
+    lines = [(part, color) for text, color in lines for part in textwrap.wrap(text, 165)]
+    extra = 0.22 * max(0, len(lines) - 2)                      # [inch] more room for more lines
+    height = 9.4 + extra
+    top = lambda inch: 1 - inch / height
+    fig = plt.figure(figsize=(15, height), facecolor="white")
+    grid = fig.add_gridspec(3, 2, width_ratios=(1, 1.45), left=0.05, right=0.925, top=top(2.5 + extra), bottom=1.08 / height,
+                            wspace=0.13, hspace=0.42)
+    kind = f"Dry run, planned {-1000 * n['press_depth']:.0f} mm off the surface" if n["dry_run"] else f"Wiping run, {1000 * n['press_depth']:.0f} mm press depth"
+    fig.text(0.05, top(0.52), f"{kind}: {n['result']}", fontsize=20, weight="bold", color=INK)
+    fig.text(0.925, top(0.52), info["start"], fontsize=12, color=MUTED, ha="right")
+    for i, (text, color) in enumerate(lines):
+        fig.text(0.05, top(0.84 + 0.22 * i), text, fontsize=12, color=color)
+    guess = ", estimated" if n["force_source"] == "estimated" else ""
     planned = "" if n["planned_coverage"] is None else f" (plan: {100 * n['planned_coverage']:.0f} %)"
-    f, lanes_speed = n["force"], n["max_tcp_speed_in_lanes"]
-    peak = n["peak_force"]
-    closest = "-" if n["closest_blade_distance"] is None else f"{1000 * n['closest_blade_distance']:.0f} mm"
-    tiles = [(("passed by the blade" if n["dry_run"] else "of the surface wiped") + planned, f"{100 * n['coverage']:.0f} %"),
-             (f"mean force in the lanes ({f['min']:.0f} to {f['max']:.0f} N)" if f else "largest force on the surface",
-              f"{f['mean']:.1f} N" if f else "-" if peak is None else f"{peak:.1f} N"),
-             ("closest to the surface", closest) if n["dry_run"] else
-             (f"of the lane time in {BAND[0]:.0f}-{BAND[1]:.0f} N", f"{100 * f['share_in_band']:.0f} %" if f else "-"),
-             (f"mm/s in the lanes ({1000 * n['max_tcp_speed']:.0f} elsewhere)", "-" if lanes_speed is None else f"{1000 * lanes_speed:.0f}"),
+    f, lanes_speed, closest = n["force"], n["max_tcp_speed_in_lanes"], n["closest_blade_distance"]
+    touched = n["dry_run"] and (a["area"] == HIGH).any()
+    tiles = [(("passed by the blade" if n["dry_run"] else f"wiped{guess}") + planned, f"{100 * n['coverage']:.0f} %"),
+             (f"mean force in the lanes ({f['min']:.0f} to {f['max']:.0f} N)" if f else f"largest force{guess}",
+              f"{f['mean']:.1f} N" if f else "not known" if n["peak_force"] is None else f"{n['peak_force']:.1f} N"),
+             ("the blade touched the surface", "CONTACT") if touched else
+             ("closest to /window, not measured", "-" if closest is None else f"{1000 * closest:.0f} mm") if n["dry_run"] else
+             (f"of the lane time in {BAND[0]:.0f}-{BAND[1]:.0f} N{guess}", f"{100 * f['share_in_band']:.0f} %" if f else "not known"),
+             (f"mm/s in the lanes, {1000 * n['max_tcp_speed']:.0f} overall", "-" if lanes_speed is None else f"{1000 * lanes_speed:.0f}"),
              (f"min:s, {len(n['lanes'])} lane{'s' * (len(n['lanes']) != 1)}", f"{int(n['duration'] // 60)}:{int(n['duration'] % 60):02d}")]
     for i, (label, value) in enumerate(tiles):
-        fig.text(0.05 + 0.185 * i, 0.835, value, fontsize=26, weight="bold", color=INK)
-        fig.text(0.05 + 0.185 * i, 0.81, label, fontsize=10.5, color=MUTED)
+        fig.text(0.05 + 0.185 * i, top(1.6 + extra), value, fontsize=26, weight="bold", color=BAD_COLOR if value == "CONTACT" else INK)
+        fig.text(0.05 + 0.185 * i, top(1.82 + extra), label, fontsize=10.5, color=MUTED)
     draw_map(fig.add_subplot(grid[:, 0]), n, a)
     ax_f = fig.add_subplot(grid[0, 1])
     draw_times([ax_f, fig.add_subplot(grid[1, 1], sharex=ax_f), fig.add_subplot(grid[2, 1], sharex=ax_f)], info, n, a)
@@ -312,13 +348,13 @@ def draw_gif(path, n, a, fps=10, max_seconds=10, size=(600, 500)):
     view = dict(lookat=0.6 * centre + 0.4 * (base.xpos + [0, 0, 0.45]), distance=1.65 * max(1.0, np.hypot(window.width, window.height)),
                 azimuth=-40.0, elevation=-15.0)
 
-    speedup = max(1, math.ceil((t[-1] - t[0]) / max_seconds))
-    times = np.arange(t[0], t[-1], speedup / fps)
+    speedup = max(1, math.ceil((t[-1] - a["begin"]) / max_seconds))
+    times = np.arange(a["begin"], t[-1], speedup / fps)
     frames, trail, last = [], [], None
     font = ImageFont.load_default(18)
     renderer = viz.SceneRenderer(m, *size)
     renderer.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0          # 2-3 x faster without a GPU
-    shown = 0
+    shown = int(np.searchsorted(t, a["begin"]))
     for k, i in enumerate(np.searchsorted(t, [*times, t[-1]])):
         for j in range(shown, i + 1):                          # the area wiped since the last frame, in pieces of 1 cm
             if not a["wiped"][j]:
