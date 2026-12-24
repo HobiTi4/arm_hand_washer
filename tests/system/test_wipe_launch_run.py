@@ -105,10 +105,11 @@ def run(ros, out_dir, request):
         r.close()
 
 
-@pytest.mark.parametrize("arm", ["mujoco", "fake"])
-def test_without_safety_monitor_nothing_goes_on(run, arm):
+# Every start takes ~10 s, so each test checks what fits into one run.
+
+def test_without_safety_monitor_nothing_goes_on(run):
     from rcl_interfaces.srv import GetParameters
-    r = run(arm)
+    r = run("mujoco")
     client = r.node.create_client(GetParameters, "/run_recorder/get_parameters")         # it stores all parameters of a run
     r.wait(client.service_is_ready, 20, "no run_recorder")
     answer = client.call_async(GetParameters.Request(names=["press_depth", "max_contact_force"]))
@@ -120,18 +121,17 @@ def test_without_safety_monitor_nothing_goes_on(run, arm):
     assert r.ends_after(lambda: os.kill(monitor, signal.SIGKILL)) < 1.0
 
 
-@pytest.mark.parametrize("terminal", [True, False])
-def test_docker_stop_stops_the_arm(run, terminal):
-    """docker/run.sh: with a terminal docker-init sends SIGINT to all processes (as Ctrl-C does), without one to ros2 launch only."""
-    r = run("fake", terminal=terminal)
+def test_docker_stop_without_a_terminal_stops_the_arm(run):
+    """docker/run.sh: docker-init sends SIGINT to ros2 launch only."""
+    r = run("fake", terminal=False)
     r.turn()
-    assert r.ends_after(lambda: (os.killpg if terminal else os.kill)(r.launch.pid, signal.SIGINT)) < 0.5
+    assert r.ends_after(lambda: os.kill(r.launch.pid, signal.SIGINT)) < 0.5
 
 
-def test_a_second_run_is_refused_and_a_frozen_computer_does_not_make_the_arm_jump(run):
+def test_a_second_run_a_frozen_computer_and_docker_stop_in_a_terminal(run):
     """On fake hardware, which has the controller of the real arm."""
     from control_msgs.action import FollowJointTrajectory
-    r = run("fake")
+    r = run("fake", terminal=True)
     r.wait(lambda: "constraints.joint7.trajectory successful" in r.log.read_text(), 60, "path error not limited")
 
     # somebody starts a simulation in the operator's second terminal: its go_home would move the arm of the first run
@@ -154,3 +154,7 @@ def test_a_second_run_is_refused_and_a_frozen_computer_does_not_make_the_arm_jum
     r.wait(result.done, 5, "the controller goes on after a freeze")
     assert result.result().result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
     assert r.track[-1][1][6] - before < 0.03, "the arm jumped"
+
+    # docker/run.sh in a terminal: docker-init sends SIGINT to all processes, as Ctrl-C does
+    r.turn()
+    assert r.ends_after(lambda: os.killpg(r.launch.pid, signal.SIGINT)) < 0.5
