@@ -48,7 +48,7 @@ from window_washer.window import Window, quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
 SAME_WINDOW = 0.001             # [m] a corner of /window may differ by this and it is still the same window
-VIEW_TIME, LAST_VIEW_TIME = 3.0, 30.0   # [s] at a view pose, at the last one: window_gate needs 30 results
+VIEW_TIME, LAST_VIEW_TIME = 3.0, 60.0   # [s] at a view pose, at the last one: window_gate needs 30 results within 60 s
 STAND_TIME = 1.2                # [s] the arm stands still before the force is zeroed (contact_monitor averages 1 s)
 ZERO_TRIES = 5
 DETOUR = 1.6                    # way of the TCP in a transfer / straight line, for the estimated duration only
@@ -60,7 +60,7 @@ class WipeScenario(Node):
     def __init__(self):
         super().__init__("wipe_scenario")
         self.limits = read_limits(self)                     # ValueError without config/poc.yaml
-        for name in ("press_depth", "approach_dist", "wipe_speed"):
+        for name in ("press_depth", "approach_dist", "wipe_speed", "corner_pause"):
             self.declare_parameter(name, Parameter.Type.DOUBLE)
         self.home_q = np.array(self.declare_parameter("home_q", Parameter.Type.DOUBLE_ARRAY).value, float)
         source = self.declare_parameter("window_from", "topic").value
@@ -314,7 +314,7 @@ class WipeScenario(Node):
                 if self.window is window:
                     self.plan = plan
                     self.marker_pub.publish(plan_markers(plan))
-                    self.get_logger().info(describe_plan(plan, self.duration(plan)))
+                    self.get_logger().info(describe_plan(plan, *self.transfers(plan)))
                     return self.set_state(WAIT_CONFIRM, format_plan(plan.press_depth, plan.coverage, plan.notes))
 
     def checked_plan(self, window):
@@ -333,38 +333,62 @@ class WipeScenario(Node):
             raise ArmError(f"the plan is not safe: {'; '.join(problems)}")
         return plan
 
-    def duration(self, plan):
-        """Estimated seconds of the run: the lanes are timed, the transfers are planned only when they are needed."""
+    def transfers(self, plan):
+        """(smallest distance [m] of the transfers from the surface, estimated seconds of the run). The lanes are timed, the
+        transfers are planned only when they are needed."""
         ends = [self.arm.current_q(), *(q for lane in plan.lanes for q in (lane.q[0], lane.q[-1])), self.home_q]
+        gap = min(self.arm.transfer_gap(a, b) for a, b in zip(ends[::2], ends[1::2], strict=True))
         p, _ = self.kinematics.fk(ends)
         way = np.linalg.norm(p[1::2] - p[::2], axis=1)
-        return DETOUR * way.sum() / self.arm.transfer_speed + sum(lane.t[-1] + STAND_TIME for lane in plan.lanes)
+        corners = 0 if plan.press_depth >= 0 else 4 * self.get_parameter("corner_pause").value
+        return gap, DETOUR * way.sum() / self.arm.transfer_speed + sum(lane.t[-1] + STAND_TIME for lane in plan.lanes) + corners
 
     def wipe(self):
         """The confirmed plan: transfers and lanes, then home."""
-        contact, force_known = self.plan.press_depth >= 0, True
+        plan, force_known, last = self.plan, True, None
+        contact = plan.press_depth >= 0
 
         def on_motion(state, detail=""):                    # called by the executor before every motion
-            nonlocal force_known
-            if state == LANE and force_known:               # the arm stands at the approach pose
-                force_known = self.zero_force(contact)
-            self.set_state(state, detail)
+            nonlocal force_known, last
+            if state == LANE:                               # the arm stands at the approach pose
+                last = detail
+                if force_known:
+                    force_known = self.zero_force(contact)
+                self.measure_corner(plan, last, "top")
+                self.set_state(state, detail)
+            else:                                           # it stands at the retract pose of the lane before, if there was one
+                self.set_state(state, detail)
+                self.measure_corner(plan, last, "bottom")
         self.leave_surface()
         self.set_state(TRANSFER)
         force_known = self.zero_force(contact)
-        self.arm.run_plan(self.plan, on_motion)
-        self.set_state(TRANSFER)
+        self.arm.run_plan(plan, on_motion)
+        on_motion(TRANSFER)
         self.arm.move_to(self.home_q)
         self.set_state(DONE)
+
+    def measure_corner(self, plan, i, end):
+        """In a dry run with corner_pause > 0 the arm stands at both ends of the first and the last lane, i.e. in the corners of
+        the surface, so that the operator can measure the distance to the glass."""
+        pause = self.get_parameter("corner_pause").value
+        if pause <= 0 or plan.press_depth >= 0 or i not in (0, len(plan.lanes) - 1):
+            return
+        side = "MIDDLE" if len(plan.lanes) == 1 else "LEFT" if plan.lanes[i].u < 0 else "RIGHT"
+        self.get_logger().info(f"MEASURE at the {end.upper()} {side} (seen from the robot): the middle of the rubber edge should be "
+                               f"{1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}. The arm stands for {pause:.0f} s, "
+                               "THEN IT MOVES ON")
+        self.wait(pause)
+        self.get_logger().info("the arm moves on")
 
 
 # ---------------------------------------------------------------------------------------------------- the plan for people
 
-def describe_plan(plan, seconds):
-    """The plan in plain words, for the operator who decides about it."""
+def describe_plan(plan, gap, seconds):
+    """The plan in plain words, for the operator who decides about it. gap: smallest distance of the transfers [m]."""
     w, depth = plan.window, 1000 * plan.press_depth
-    touch = (f"the blade will TOUCH the {w.kind}: pressed {depth:.1f} mm into it" if depth >= 0 else
-             f"DRY RUN, no contact: the blade stays {-depth:.0f} mm in front of the {w.kind}")
+    touch = ((f"the blade will TOUCH the {w.kind}: pressed {depth:.1f} mm into it" if depth >= 0 else
+              f"DRY RUN, no contact: the blade stays {-depth:.0f} mm in front of the {w.kind}")
+             + f" in the lanes, at least {1000 * gap:.0f} mm in front of it between them")
     lines = [f"{w.kind.upper()} {w.width:.2f} x {w.height:.2f} m, {-w.position @ w.normal:.2f} m from the arm axis, its centre "
              f"{w.position[2]:+.2f} m from the arm base", touch,
              f"{len(plan.lanes)} lanes, {100 * plan.coverage:.0f} % of the surface, about {max(1, round(seconds / 60))} min",

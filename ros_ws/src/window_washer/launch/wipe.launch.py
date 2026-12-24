@@ -41,6 +41,7 @@ SCENES = {"window": ("mjcf/scene_window.xml", "config/window_sim.yaml", "config/
 
 # parameters of poc.yaml that are also launch arguments
 PARAMETERS = {"press_depth": "[m] behind the surface; negative = that far off it, without contact",
+              "corner_pause": "[s] a dry run waits in each corner of the surface, to measure the distance to the glass",
               **{f"manual_{name}": "for window:=manual, see poc.yaml" for name in
                  ("kind", "distance", "offset_left", "center_height", "width", "height", "yaw_deg", "tilt_deg")}}
 ARGUMENTS = [
@@ -248,7 +249,7 @@ def setup(context):
             node("contact_monitor", required=True, log_period=10.0),    # [s] or its log hides everything else
             node("safety_monitor", required=True),
             node("run_recorder"),
-            node("wipe_scenario", required=True, window_from="camera" if args["window"] == "camera" else "topic"),
+            node("wipe_scenario", required=True, scene_file=surroundings, window_from="camera" if args["window"] == "camera" else "topic"),
             *rviz_actions(context)]
 
 

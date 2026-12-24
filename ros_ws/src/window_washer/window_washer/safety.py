@@ -280,11 +280,11 @@ def check_plan(plan, limits, kin):
     return out
 
 
-def check_transfer(t, q, qd, window, limits, kin):
+def check_transfer(t, q, qd, window, limits, kin, clearance=CLEARANCE):
     """Problems of a motion between lanes or to / from home, as check_plan. t (n,) [s], q (n, 7) [rad], qd (n, 7) [rad/s]:
     exactly the points sent to the controller, with positions and velocities but without accelerations.
 
-    The arm and the whole tool have to stay CLEARANCE in front of the surface. MoveIt does not see to that: it lets the
+    The arm and the whole tool have to stay `clearance` [m] in front of the surface. MoveIt does not see to that: it lets the
     tool go up to 10 mm behind the surface (scene_objects.PRESS_LIMIT), because the blade has to while wiping.
     """
     out, path = _play(np.asarray(t, float), np.asarray(q, float), np.asarray(qd, float), limits, kin)
@@ -293,10 +293,10 @@ def check_transfer(t, q, qd, window, limits, kin):
     td, qs, vs, _ = path
     tcp, blade, points = kin.path(qs)
     depth = blade_depth(window, tcp, blade)
-    out += _check_in_front(window, td, points, kin, CLEARANCE)
+    out += _check_in_front(window, td, points, kin, clearance)
     out += _check_speed(td, _tcp_velocity(kin, qs, vs, tcp), limits.max_tcp_speed)
-    if depth.max() > -CLEARANCE:
-        out.append(f"the blade is {_place(-depth.max())} at t={td[depth.argmax()]:.2f} s, not {1000 * CLEARANCE:.0f} mm off it")
+    if depth.max() > -clearance:
+        out.append(f"the blade is {_place(-depth.max())} at t={td[depth.argmax()]:.2f} s, not {1000 * clearance:.0f} mm off it")
     return out
 
 

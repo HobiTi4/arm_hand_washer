@@ -55,7 +55,9 @@ GROUP = "xarm7"                  # MoveIt planning group
 STALE_AFTER = 0.3                # [s] joint states older than this: the arm's position is unknown
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
-OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
+OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: closer no transfer is planned. The check allows PLAN_MARGIN less
+PLAN_MARGIN = OFF_SURFACE - CLEARANCE
+AIR = 0.005                      # [m] a transfer may come closer to the surface than its start and its end by this
 OFF_FRAME = 0.01                 # [m] of air to the frame, sill and wall in transfers: the camera does not see them better
 NEAR = 0.04                      # [m] a blade closer to the surface than this has to back_off() ...
 BACK = (0.05, 0.02)              # [m] ... until it is this far off it: the short way if the long one is not free (1 of 8 poses at 0.75 m)
@@ -162,6 +164,12 @@ class ArmExecutor:
         """Distance [m] of the blade in front of the current surface, negative behind it; inf if there is no window."""
         window, (tcp, blade, _) = self._window, self._kin.fk(self.current_q())
         return np.inf if window is None else -blade_depth(window, tcp, blade)
+
+    def transfer_gap(self, start, goal):
+        """Distance [m] in front of the surface that every part of the arm and the tool keeps in a transfer between these joints:
+        about that of its ends, so that a dry run is as far away between the lanes as in them."""
+        tcp, blade, _ = self._kin.path([start, goal])
+        return max(CLEARANCE, -blade_depth(self._window, tcp, blade).max() - AIR - PLAN_MARGIN)
 
     # --- motion
 
@@ -344,20 +352,20 @@ class ArmExecutor:
         if window is not None and window is self._window:
             self._scene_checked = time.monotonic()
 
-    def _problems(self, t, q, qd):
-        """Why safety refuses this transfer, "" if it does not."""
-        return "; ".join(check_transfer(t, q, qd, self._window, self._limits, self._kin))
+    def _problems(self, t, q, qd, gap=CLEARANCE):
+        """Why safety refuses this transfer, "" if it does not. gap: see transfer_gap."""
+        return "; ".join(check_transfer(t, q, qd, self._window, self._limits, self._kin, gap))
 
     def _plan_transfer(self, start, goal):
         """Collision-free timed trajectory from MoveIt, slowed down. The arm does not move here.
 
-        For this plan only the scene has more: a slab OFF_SURFACE in front of the surface's plane and 1 m wider on every side,
-        because the blade may touch the glass in MoveIt's scene (for the lanes), but never during a transfer; and
+        For this plan only the scene has more: a slab transfer_gap in front of the surface's plane and 1 m wider on every
+        side, because the blade may touch the glass in MoveIt's scene (for the lanes), but never during a transfer; and
         everything around the glass is OFF_FRAME larger on every side.
         """
-        w, thick = self._window, 0.1
+        w, thick, gap = self._window, 0.1, self.transfer_gap(start, goal)
         slab = Box("transfer_keep_out", np.array([w.width + 2, w.height + 2, thick]),
-                   w.position + (OFF_SURFACE - thick / 2) * w.normal, w.rotation, w.frame_id)
+                   w.position + (gap + PLAN_MARGIN - thick / 2) * w.normal, w.rotation, w.frame_id)
         grown = [replace(b, size=b.size + 2 * OFF_FRAME) for b in window_boxes(w, **self._surroundings[w.kind])
                  if not b.name.startswith("window_glass")]
         request = MoveGroup.Goal()
@@ -384,7 +392,7 @@ class ArmExecutor:
                 continue
             self._slow_down(trajectory)
             problems = self._problems([_seconds(p.time_from_start) for p in trajectory.points],
-                                      [p.positions for p in trajectory.points], [p.velocities for p in trajectory.points])
+                                      [p.positions for p in trajectory.points], [p.velocities for p in trajectory.points], gap)
             if problems:
                 why = problems
                 continue

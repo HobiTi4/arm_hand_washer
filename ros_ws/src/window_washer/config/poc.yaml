@@ -12,6 +12,8 @@
     # start and end of every run, reference of the planner: off the surface, camera towards it, > 1.4 rad from the joint limits,
     # in front of the recess that scene_objects assumes around a window (0.195 m deep) for every window 0.65 m away or more
     home_q: [-0.63, -0.72, -0.61, 1.4, 1.0, 1.56, -0.66]
+    corner_pause: 0.0             # [s] in a dry run the arm stands this long in each corner of the surface: measure the distance
+                                  # from the rubber edge to the glass there. 15.0 for the first dry run on the real arm
     # --- limits: the run does not start, or stops, when one is exceeded
     max_press_depth: 0.006        # largest press_depth accepted
     max_tcp_speed: 0.05           # [m/s] in lanes and transfers alike: the limit of the first runs on the real arm

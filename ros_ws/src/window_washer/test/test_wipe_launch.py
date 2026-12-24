@@ -100,7 +100,8 @@ def test_the_real_arm_gets_the_address_the_camera_driver_and_the_joint_states_of
     assert camera.parameters["rgb_camera.color_profile"] == "1280x720x15"
     assert p["perception"].parameters["segmentation"] == "onnx"
     assert p["wipe_scenario"].parameters["window_from"] == "camera" and "window_gate" in p
-    assert p["scene_objects"].parameters["scene_file"] == f"{PLACE}/surroundings.yaml"
+    for name in ("scene_objects", "wipe_scenario"):             # what MoveIt's scene gets, and what the executor expects in it
+        assert p[name].parameters["scene_file"] == f"{PLACE}/surroundings.yaml"
 
 
 def test_rviz_has_no_execute_button_and_does_not_end_the_run():

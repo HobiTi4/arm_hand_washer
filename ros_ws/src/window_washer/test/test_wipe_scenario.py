@@ -9,7 +9,9 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rcl_interfaces.msg import Log
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -200,6 +202,33 @@ def test_a_run_from_start_to_done(make):
     assert len(arm.motions) == 5
 
 
+def test_dry_run_waits_in_the_corners_to_be_measured(make):
+    o = ready(make("corner_pause:=0.5"))
+    said, times = [], []
+
+    def on_log(msg):
+        if msg.msg.startswith(("MEASURE", "the arm moves on")):
+            said.append((msg.msg, o.states[-1], len(o.scenario.arm.motions)))
+            times.append(time.monotonic())
+    o.operator.create_subscription(Log, "/rosout", on_log, 100)
+    o.start("WAIT_CONFIRM")
+    o.until(lambda: o.operator.count_publishers("/rosout") >= 2)
+    o.start("DONE")
+    corners = [text.split(" (")[0].removeprefix("MEASURE at the ") for text, *_ in said[::2]]
+    assert corners == ["TOP LEFT", "BOTTOM LEFT", "TOP RIGHT", "BOTTOM RIGHT"]
+    assert all("50 mm in front of the window" in text for text, *_ in said[::2])
+    assert [n for *_, n in said[::2]] == [1, 2, 3, 4] and {state for _, state, _ in said[::2]} == {"TRANSFER"}
+    assert np.all(np.diff(times)[::2] > 0.4)
+    o.scenario.set_parameters([Parameter("corner_pause", value=30.0)])
+    o.start("WAIT_CONFIRM")
+    o.start("TRANSFER")
+    o.until(lambda: said[-1][0].startswith("MEASURE"))
+    o.stop_pub.publish(String(data="too close"))                                       # the operator measured, and does not like it
+    o.until(lambda: o.states[-1] == "STOPPED: too close", 0.5)
+    o.until(lambda: not o.scenario.worker.is_alive(), 1.0)
+    assert len(o.scenario.arm.motions) == 6                                            # five of the first run, one transfer
+
+
 def test_starts_that_are_refused(make):
     o = make()
     o.until(lambda: o.states and o.scenario.watched())
@@ -338,7 +367,8 @@ def test_force_zero(make, depth, answers, end):
 def test_contact_needs_the_force(make):
     o = ready(make("press_depth:=0.0"))
     o.start("WAIT_CONFIRM")
-    assert "TOUCH" in wipe_scenario.describe_plan(o.scenario.plan, 100)
+    text = wipe_scenario.describe_plan(o.scenario.plan, *o.scenario.transfers(o.scenario.plan))
+    assert "TOUCH the window: pressed 0.0 mm into it in the lanes, at least 13 mm in front of it between them" in text
     o.zero_answers = ["not zeroed: measured torques do not fit the model"]
     o.refused("do not fit the model")
     o.zero_answers = ["not zeroed: only 0 joint states with efforts"] * 10
