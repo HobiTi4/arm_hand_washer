@@ -27,5 +27,6 @@ setup(
         "window_manual = window_washer.window_manual:main",
         "mujoco_arm = window_washer.mujoco_arm:main",
         "safety_monitor = window_washer.safety_monitor:main",
+        "run_recorder = window_washer.run_recorder:main",
     ]},
 )

@@ -31,6 +31,7 @@ Language: code, code comments, docstrings, CLAUDE.md, commit messages and PR des
 ## Commands
 - Regenerate models: `cd sim/xarm7_window_head/scripts && ../../../.venv/bin/python generate.py`. Never edit `mjcf/` or `urdf/` by hand.
 - Preview image: `../../../.venv/bin/python render_preview.py` (no OpenGL needed).
+- Report of a recorded run (`run_recorder`): `sim/xarm7_window_head/scripts/run_report.py <run folder>` writes `report.png`, `report.json`, `run.gif` into it.
 - Tests: `.venv/bin/pytest`. Lint: `.venv/bin/ruff check .` Tests that need ROS (from any worktree): `tests/in_container.sh` (all) or `tests/in_container.sh '<command>'`.
 - After any change to `generate.py`: regenerate, then run tests and lint.
 
