@@ -1,0 +1,162 @@
+"""wipe.launch.py with real processes on simulated arms: everything comes up with the values of the command line, every way to
+stop it stops the arm, a frozen computer does not make the arm jump, and a second run next to the first is refused. What it
+would start for the real arm is checked in ros_ws/src/window_washer/test/test_wipe_launch.py, without starting it."""
+import os
+import pty
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import simlib
+import yaml
+from helpers import start, stop
+from window_washer.contact_force import JOINTS
+from window_washer.topics import JOINT_STATES_TOPIC, STOP_TOPIC, TRAJECTORY_ACTION
+
+POC = simlib.CONFIG.parents[1] / "window_washer" / "config" / "poc.yaml"
+HOME_Q = np.array(yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"])
+
+
+def pids(executable):
+    """Processes that `ros2 launch` started from <package>/<executable>."""
+    out = subprocess.run(["pgrep", "-f", f"lib/{executable}"], capture_output=True, text=True).stdout
+    return [int(p) for p in out.split()]
+
+
+class Run:
+    """A running wipe.launch.py and a node that watches the arm and can move it."""
+
+    def __init__(self, ros, log, arm, terminal=False):
+        from control_msgs.action import FollowJointTrajectory
+        from rclpy.action import ActionClient
+        from sensor_msgs.msg import JointState
+
+        self.ros, self.log, self.arm = ros, Path(log), arm
+        self.node, self.track = ros.create_node("wipe_launch_test"), []         # track: (steady time, joint angles)
+        self.node.create_subscription(JointState, JOINT_STATES_TOPIC, self.on_joints, 50)
+        self.client = ActionClient(self.node, FollowJointTrajectory, TRAJECTORY_ACTION)
+        with open(self.log, "w") as out:
+            self.launch = start(["ros2", "launch", "window_washer", "wipe.launch.py", f"arm:={arm}", "rviz:=false", "press_depth:=-0.03"],
+                                stdin=pty.openpty()[1] if terminal else subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+
+    def on_joints(self, msg):
+        if set(JOINTS) <= set(msg.name):
+            self.track.append((time.monotonic(), np.array([msg.position[msg.name.index(j)] for j in JOINTS])))
+
+    def wait(self, done, timeout, what):
+        end = time.monotonic() + timeout
+        while not done():
+            assert time.monotonic() < end, what
+            assert self.launch.poll() is None, "the launch ended by itself"
+            self.ros.spin_once(self.node, timeout_sec=0.02)
+
+    def wait_ready(self):
+        self.wait(lambda: self.track and np.abs(self.track[-1][1] - HOME_Q).max() < 0.01, 90, "the arm did not come to home_q")
+        self.wait(lambda: self.client.server_is_ready() and "waiting for a run" in self.log.read_text(), 60, "not all nodes came up")
+        self.wait(lambda: self.node.count_publishers(STOP_TOPIC), 60, "no safety_monitor")
+
+    def turn(self):
+        """Turns joint 7 by 0.5 rad in 10 s and returns when it moves -> future of the result. So slowly that CI machines, which
+        stand still for 0.3-0.4 s at times, do not exceed the path error of 0.025 rad by themselves."""
+        from builtin_interfaces.msg import Duration
+        from control_msgs.action import FollowJointTrajectory
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = JOINTS
+        goal.trajectory.points = [JointTrajectoryPoint(positions=(self.track[-1][1] + 0.5 * np.eye(7)[6]).tolist(), time_from_start=Duration(sec=10))]
+        q0, sent = self.track[-1][1][6], self.client.send_goal_async(goal)
+        self.wait(sent.done, 10, "no answer to the goal")
+        assert sent.result().accepted
+        self.wait(lambda: self.track[-1][1][6] - q0 > 0.05, 15, "the arm does not move")
+        return sent.result().get_result_async()
+
+    def ends_after(self, action):
+        """Calls action() while the arm moves; everything must end within 15 s. Returns the seconds to the last motion."""
+        t0 = time.monotonic()
+        action()
+        while self.launch.poll() is None and time.monotonic() - t0 < 15:
+            self.ros.spin_once(self.node, timeout_sec=0.02)
+        assert self.launch.poll() is not None, "the launch goes on"
+        assert not pids("window_washer/"), "processes are left"
+        assert "escalating to 'SIGKILL'" not in "\n".join(li for li in self.log.read_text().splitlines() if "move_group" not in li)
+        t, q7 = np.array([s for s, _ in self.track]), np.array([q[6] for _, q in self.track])
+        last = t[1:][np.abs(np.diff(q7)) > 1e-5][-1] - t0
+        print(f"{self.arm}: last motion {last:.2f} s later, all ended after {time.monotonic() - t0:.1f} s")
+        return last
+
+    def close(self):
+        self.node.destroy_node()
+        stop(self.launch)
+
+
+@pytest.fixture
+def run(ros, out_dir, request):
+    """run(arm, ...) -> Run that is ready"""
+    runs = []
+
+    def begin(arm, **kwargs):
+        runs.append(Run(ros, out_dir / f"{request.node.name}.log", arm, **kwargs))
+        runs[-1].wait_ready()
+        return runs[-1]
+    yield begin
+    for r in runs:
+        r.close()
+
+
+# Every start takes ~10 s, so each test checks what fits into one run.
+
+def test_without_safety_monitor_nothing_goes_on(run):
+    from rcl_interfaces.srv import GetParameters
+    r = run("mujoco")
+    client = r.node.create_client(GetParameters, "/run_recorder/get_parameters")         # it stores all parameters of a run
+    r.wait(client.service_is_ready, 20, "no run_recorder")
+    answer = client.call_async(GetParameters.Request(names=["press_depth", "max_contact_force"]))
+    r.wait(answer.done, 10, "no parameters from run_recorder")
+    assert [v.double_value for v in answer.result().values] == [-0.03, 35.0]
+
+    r.turn()
+    (monitor,) = pids("window_washer/safety_monitor")
+    assert r.ends_after(lambda: os.kill(monitor, signal.SIGKILL)) < 1.0
+
+
+def test_docker_stop_without_a_terminal_stops_the_arm(run):
+    """docker/run.sh: docker-init sends SIGINT to ros2 launch only."""
+    r = run("fake", terminal=False)
+    r.turn()
+    assert r.ends_after(lambda: os.kill(r.launch.pid, signal.SIGINT)) < 0.5
+
+
+def test_a_second_run_a_frozen_computer_and_docker_stop_in_a_terminal(run):
+    """On fake hardware, which has the controller of the real arm."""
+    from control_msgs.action import FollowJointTrajectory
+    r = run("fake", terminal=True)
+    r.wait(lambda: "constraints.joint7.trajectory successful" in r.log.read_text(), 60, "path error not limited")
+
+    # somebody starts a simulation in the operator's second terminal: its go_home would move the arm of the first run
+    r.turn()
+    second = start(["ros2", "launch", "window_washer", "wipe.launch.py", "arm:=fake", "rviz:=false"], stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True)
+    try:
+        r.wait(lambda: second.poll() is not None, 40, "a second run goes on next to the first")
+    finally:
+        stop(second)
+    output = second.stdout.read()
+    assert second.returncode != 0 and "an arm is already running here" in output, output
+    assert "remap rule" not in output, output                   # the check's node must not read the launch arguments
+
+    result = r.turn()
+    (controller,) = pids("controller_manager/ros2_control_node")
+    os.kill(controller, signal.SIGSTOP)
+    time.sleep(1.0)
+    before = r.track[-1][1][6]
+    os.kill(controller, signal.SIGCONT)
+    r.wait(result.done, 5, "the controller goes on after a freeze")
+    assert result.result().result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+    assert r.track[-1][1][6] - before < 0.03, "the arm jumped"
+
+    # docker/run.sh in a terminal: docker-init sends SIGINT to all processes, as Ctrl-C does
+    r.turn()
+    assert r.ends_after(lambda: os.killpg(r.launch.pid, signal.SIGINT)) < 0.5
