@@ -4,8 +4,8 @@ Uses colour, aligned depth, camera info and /joint_states (topics.py). A picture
 before to STILL_TIME after it arrived; the joint angles of that time and the model of the arm give the pose of the flange, the
 static transforms the mount of the camera on it. Header stamps are not used: the clock of a computer may jump by seconds.
 The views of several arm poses (view_poses in config/poc.yaml) are combined (surface_detector.py); a Window is published for every
-new picture once all four edges were seen, until then the log says what is missing. PERCEPTION_RESET_SERVICE forgets the views:
-call it when the arm base or the window has moved.
+new picture once all four edges were seen, until then PERCEPTION_STATUS_TOPIC and the log say what is missing.
+PERCEPTION_RESET_SERVICE forgets the views: call it when the arm base or the window has moved.
 """
 import os
 import time
@@ -22,6 +22,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from window_washer_msgs.msg import Window as WindowMsg
@@ -30,9 +31,9 @@ from window_washer.contact_force import JOINTS, ArmModel
 from window_washer.image_msg import from_msg
 from window_washer.surface_detector import SurfaceDetector, View, load_segmentation
 from window_washer.topics import (CAMERA_INFO_TOPIC, COLOR_TOPIC, DEPTH_TOPIC, JOINT_STATES_TOPIC, LABEL_TOPIC, PERCEPTION_RESET_SERVICE,
-                                  WINDOW_RAW_TOPIC)
+                                  PERCEPTION_STATUS_TOPIC, WINDOW_RAW_TOPIC)
 from window_washer.window import matrix_from_quat_xyzw
-from window_washer.window_msg import to_msg
+from window_washer.window_msg import WINDOW_QOS, to_msg
 
 FLANGE_FRAME = "link_eef"       # = link7 of the model; the camera hangs on it by static transforms (config/tool.yaml, camera driver)
 STILL_TIME = 0.5                # [s] before and after a picture in which the arm must not move ...
@@ -41,6 +42,7 @@ MAX_GAP = 0.3                   # [s] between two joint states of that time (the
 PICTURE_PERIOD = 0.15           # [s] at least between two pictures that are looked at
 SAME_PICTURE = 0.3              # [s] within which colour, depth and camera info of one picture arrive
 SILENCE = 5.0                   # [s] without pictures before the log says so
+NO_PICTURE = "no picture from a standing arm yet"
 
 
 class ArmHistory:
@@ -80,6 +82,8 @@ class Perception(Node):
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.pub = self.create_publisher(WindowMsg, WINDOW_RAW_TOPIC, 10)
+        self.status = self.create_publisher(String, PERCEPTION_STATUS_TOPIC, WINDOW_QOS)
+        self.status.publish(String(data=NO_PICTURE))
 
         # Messages are only stored, in their own thread, so that the time they arrive is right; the work is done by a timer.
         store = MutuallyExclusiveCallbackGroup()
@@ -118,6 +122,7 @@ class Perception(Node):
     def on_reset(self, _request, response):
         self.pictures.clear()
         self.detector.reset()
+        self.status.publish(String(data=NO_PICTURE))
         response.success, response.message = True, "all views forgotten"
         self.get_logger().info(response.message)
         return response
@@ -127,22 +132,25 @@ class Perception(Node):
         now, log = time.monotonic(), self.get_logger()
         if now - max(self.last_picture, self.last_report) > SILENCE:
             self.last_report = now
-            log.warn(f"no pictures: {', '.join(topic for _, topic in self.topics.values())} must all arrive")
+            text = f"no pictures: {', '.join(topic for _, topic in self.topics.values())} must all arrive"
+            self.status.publish(String(data=text))
+            log.warn(text)
         if not self.pictures or now - self.pictures[0][1] < STILL_TIME + 0.05:
             return
         first, last, picture = self.pictures.popleft()
         q, why = self.history.still(first - STILL_TIME, last + STILL_TIME)
-        try:
-            if q is None:
-                raise ValueError(why)
-            self.detector.add(self.view(**picture, q=q))
-        except TransformException as e:
-            log.warn(f"picture ignored, the mount of the camera is unknown: {e}", throttle_duration_sec=SILENCE)
+        if q is None:
+            log.info(f"picture ignored: {why}", throttle_duration_sec=SILENCE)
             return
-        except ValueError as e:
-            log.info(f"picture ignored: {e}", throttle_duration_sec=SILENCE)
+        try:
+            self.detector.add(self.view(**picture, q=q))
+        except (TransformException, ValueError) as e:
+            text = f"picture ignored, {'the mount of the camera is unknown' if isinstance(e, TransformException) else 'it does not fit'}: {e}"
+            self.status.publish(String(data=text))
+            log.warn(text, throttle_duration_sec=SILENCE)
             return
         window, text = self.detector.detect()
+        self.status.publish(String(data=text))
         if window is None:
             log.info(f"no window yet, {len(self.detector.views)} views: {text}", throttle_duration_sec=2.0)
             return
@@ -175,7 +183,7 @@ class Perception(Node):
             self.get_logger().warn(f"the lens distortion {list(info.d)} of the colour camera is ignored: the edges may be some mm off",
                                    throttle_duration_sec=60.0)
         R, p = self.camera_pose(q, color.header.frame_id)
-        label = self.segment(rgb) if label is None else from_msg(label)
+        label = self.segment(rgb, R) if label is None else from_msg(label)
         rows, cols = label.shape
         s = cols / w
         fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]

@@ -8,6 +8,9 @@
 WINDOW_RAW_TOPIC = "/window_raw"
 NEW_SEARCH_SERVICE = "/window_gate/new_search"          # std_srvs/Trigger: forget the window, accept a new one
 PERCEPTION_RESET_SERVICE = "/perception/reset"          # std_srvs/Trigger: forget the points collected so far
+# std_msgs/String with window_msg.WINDOW_QOS (latched), in words for the operator: what is still missing for a window ("bottom edge
+# of the window not seen yet"), what is wrong with the pictures, or the window found. Pictures of a moving arm do not change it.
+PERCEPTION_STATUS_TOPIC = "/perception/status"
 
 # std_msgs/String, the reason; reliable + volatile, so any publisher (also `ros2 topic pub`) matches. Any node may publish it; the
 # sender repeats it (~10 Hz) while the cause lasts, until the state is STOPPED. Two parts act on it independently, so a dead

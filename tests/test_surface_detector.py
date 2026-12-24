@@ -2,7 +2,8 @@
 import classes
 import numpy as np
 import pytest
-from window_washer.surface_detector import SurfaceDetector, View
+from PIL import Image
+from window_washer.surface_detector import SurfaceDetector, View, segment_upright
 from window_washer.window import Window
 
 LIP, BAR = 0.015, 0.05
@@ -148,3 +149,31 @@ def test_one_view_per_arm_pose_and_reset():
     assert len(detector.views) == 2
     detector.reset()
     assert detector.detect() == (None, "no window or board in view")
+
+
+@pytest.mark.parametrize("roll", [0, 40, 63, 90, 117, 180, 200, 270, 330])
+def test_the_segmentation_sees_the_picture_upright(roll):
+    """Red: the class id, green: how high the ray of the pixel points. The labels come back as the picture was taken."""
+    v, u = np.mgrid[:720, :1280]
+    c, s = np.cos(np.radians(roll)), np.sin(np.radians(roll))
+    R = np.array([[0.0, 0, 1], [-1, 0, 0], [0, -1, 0]]) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])     # looks along x
+    up = np.stack([(u - 639.5) / 926, (v - 359.5) / 926, np.ones_like(u, float)], -1) @ R[2]
+    label = np.zeros((360, 640), np.uint8)
+    for k in range(1, 5):
+        label[40 * k:40 * k + 100, 100 * k:100 * k + 90] = k
+    rgb = np.dstack([np.kron(label, np.ones((2, 2), np.uint8)), (127 + 100 * up).astype(np.uint8), np.full(up.shape, 255, np.uint8)])
+    fed = []
+
+    def segment(picture):
+        fed.append(picture)
+        return np.asarray(Image.fromarray(picture).resize((640, 360), Image.NEAREST))[..., 0] % 100      # the padding is 124
+
+    result = segment_upright(segment, rgb, R)
+    sideways = 45 < roll % 180 < 135
+    assert result.shape == label.shape and (result != label).mean() < (0.02 if sideways else 1e-9)         # sideways: half the size
+    h, w = fed[0].shape[:2]
+    assert w / h == pytest.approx(16 / 9, abs=0.01)
+    high, taken = fed[0][..., 1].astype(float), fed[0][..., 2] == 255
+    rows, cols = np.nonzero(taken)
+    down, right = (np.polyfit(x, high[taken], 1)[0] for x in (rows, cols))
+    assert down < 0 and abs(right) <= abs(down)

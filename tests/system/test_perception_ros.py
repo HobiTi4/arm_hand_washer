@@ -18,9 +18,10 @@ POC = yaml.safe_load(POC_FILE.read_text())["/**"]["ros__parameters"]
 def test_window_raw_from_the_view_poses(ros, out_dir):
     from rclpy.time import Time
     from sensor_msgs.msg import JointState
+    from std_msgs.msg import String
     from std_srvs.srv import Trigger
     from window_washer.contact_force import JOINTS
-    from window_washer.topics import PERCEPTION_RESET_SERVICE, WINDOW_RAW_TOPIC
+    from window_washer.topics import PERCEPTION_RESET_SERVICE, PERCEPTION_STATUS_TOPIC, WINDOW_RAW_TOPIC
     from window_washer.window import Window
     from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
     from window_washer_msgs.msg import Window as WindowMsg
@@ -40,6 +41,8 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
     got, final = [], []
     node.create_subscription(WindowMsg, WINDOW_RAW_TOPIC, got.append, 10)
     node.create_subscription(WindowMsg, WINDOW_TOPIC, final.append, WINDOW_QOS)
+    status = []
+    node.create_subscription(String, PERCEPTION_STATUS_TOPIC, lambda msg: status.append(msg.data), WINDOW_QOS)
     reset = node.create_client(Trigger, PERCEPTION_RESET_SERVICE)
     jump = 0.0                                                  # [s] of the clock
 
@@ -61,7 +64,7 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
     poses = np.reshape(POC["view_poses"], (-1, 7))
     try:
         drive(lambda s: poses[0], 60, until=lambda: "1 views: " in text())
-        assert "edge of the window not seen yet" in text(), text()
+        assert status[-1] == "right, bottom edge of the window not seen yet", text()
         for i, (a, b) in enumerate(zip(poses[:-1], poses[1:], strict=True)):
             jump = 3.2 if i % 2 == 0 else 0.0                   # forwards and backwards
             drive(lambda s, a=a, b=b: a + s * (b - a), 1.5)
@@ -79,11 +82,12 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
         got.clear()
         drive(lambda s: slow(1 + 2 * s), 3.0)
         assert not got and "picture ignored: the arm moves" in text()
+        assert status[-1].startswith("window 0.")               # still what was found, for whoever reads it after the motion
 
         assert reset.wait_for_service(timeout_sec=5)
         future = reset.call_async(Trigger.Request())
-        drive(lambda s: poses[0], 4.0)                          # one view is not enough again
-        assert future.done() and future.result().success and not got
+        drive(lambda s: poses[0], 20, until=lambda: future.done() and status[-1].endswith("edge of the window not seen yet"))
+        assert future.done() and future.result().success and not got, status[-1]        # one view is not enough again
     finally:
         node.destroy_node()
         for p in procs:

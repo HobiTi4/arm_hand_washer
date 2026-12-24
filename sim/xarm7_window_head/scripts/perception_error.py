@@ -52,7 +52,8 @@ def look(m, d, q, rng, segment=None, depth_scale=1.0, mount=None):
     camera, base = d.cam("depth_camera"), d.body("link_base")
     B = base.xmat.reshape(3, 3)
     R = B.T @ camera.xmat.reshape(3, 3) @ OPTICAL
-    return View(segment(rgb) if segment else label, depth, synth.colour_intrinsics(), R if mount is None else R @ mount,
+    R = R if mount is None else R @ mount
+    return View(segment(rgb, R) if segment else label, depth, synth.colour_intrinsics(), R,
                 B.T @ (camera.xpos - base.xpos)), rgb
 
 
