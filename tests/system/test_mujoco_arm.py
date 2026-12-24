@@ -1,6 +1,7 @@
 """The mujoco_arm node: the trajectory action, /joint_states with effort and the contact force, alone and behind MoveIt."""
 import re
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -15,8 +16,8 @@ from window_washer.topics import FORCE_TRUE_TOPIC, FORCE_ZERO_SERVICE, JOINT_STA
 
 @pytest.fixture
 def client(ros):
-    """A node with what the arm published so far (states: (t, q, qd, effort), force: (t, N), estimate: (t, N)) and the
-    trajectory action."""
+    """A node with what the arm published so far (states: (t, q, qd, effort, time stamp), force: (t, N), estimate: (t, N)) and
+    the trajectory action."""
     from control_msgs.action import FollowJointTrajectory
     from geometry_msgs.msg import WrenchStamped
     from rclpy.action import ActionClient
@@ -29,7 +30,8 @@ def client(ros):
 
     def on_state(msg):
         assert list(msg.name) == JOINTS
-        c.states.append((time.monotonic(), np.array(msg.position), np.array(msg.velocity), np.array(msg.effort)))
+        c.states.append((time.monotonic(), np.array(msg.position), np.array(msg.velocity), np.array(msg.effort),
+                         msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec))
     node.create_subscription(JointState, JOINT_STATES_TOPIC, on_state, 100)
     node.create_subscription(Float64, FORCE_TRUE_TOPIC, lambda m: c.force.append((time.monotonic(), m.data)), 100)
     node.create_subscription(WrenchStamped, WRENCH_TOPIC,
@@ -145,6 +147,25 @@ def test_the_physics_does_not_depend_on_the_wall_clock(client, out_dir):
     finally:
         for p in procs:
             stop(p)
+
+
+def test_on_a_busy_computer_the_arm_does_not_seem_to_jump(client, out_dir):
+    """Every second computation takes 80 ms. safety_monitor stopped runs because of the speed it saw then."""
+    c, slow = client, ("import itertools, time; from window_washer import mujoco_arm as m; run, turn = m.ArmSim.run, itertools.cycle([0, 0.08]); "
+                       "m.ArmSim.run = lambda sim, n: (time.sleep(next(turn)), run(sim, n))[1]; m.main()")
+    procs = logged("mujoco_arm_busy.log", out_dir, [[sys.executable, "-c", slow, "--ros-args", "--params-file", str(ROS_PKG / "config" / "poc.yaml")]])
+    try:
+        assert c.wait(lambda: c.states and c.action.server_is_ready(), 30.0)
+        q0, speed = c.states[-1][1], 0.1                        # [rad/s] of joint 7
+        c.send([0.5, 4.5], [q0, q0 + 4 * speed * np.eye(7)[6]])
+        c.wait(lambda: c.states[-1][1][6] > q0[6] + 3 * speed, 20.0)
+    finally:
+        for p in procs:
+            stop(p)
+    q7, stamp = np.array([(s[1][6], s[4]) for s in c.states]).T
+    seen = (np.diff(q7) / np.diff(stamp))[(q7[1:] > q0[6] + 0.5 * speed) & (q7[1:] < q0[6] + 3 * speed)]
+    assert len(seen) > 20
+    assert np.quantile(seen, 0.9) < 1.1 * speed                 # 0.9: the wall clock of WSL steps now and then
 
 
 def test_moveit_drives_the_simulated_arm(client, out_dir):
