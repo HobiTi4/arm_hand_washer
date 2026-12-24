@@ -412,5 +412,5 @@ def test_search_that_cannot_begin(make, monkeypatch):
 def test_search_stays_behind_the_nearest_possible_surface(make, monkeypatch):
     o = camera(make, monkeypatch, lambda name: (True, "searching"))
     o.scenario.arm.q = np.array(o.scenario.home_q) + [0, 0.9, 0, 0, 0, 0, 0]
-    o.start("STOPPED: the arm or the tool holder is")
+    o.start("STOPPED: the way to the view pose is not free: the arm or the tool holder is")
     assert o.scenario.arm.motions == []

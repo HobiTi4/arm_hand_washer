@@ -116,9 +116,12 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     states = [s for _, s in rig.states]
     last = states[len(states) - 1 - states[::-1].index("PLANNING"):]
     lanes = [s for s in last if s.startswith("LANE")]
-    assert [s for s in last if not s.startswith("WAIT")] == ["PLANNING", "TRANSFER", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"]
-    begin = rig.states[len(states) - 1 - states[::-1].index("LANE: 0")][0]
-    assert gaps(begin).min() > -DEPTH - 0.002                                           # never closer than the plan says
+    changes = [s for before, s in zip([""] + last, last, strict=False) if s != before and not s.startswith("WAIT")]
+    assert changes == ["PLANNING", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"] and len(lanes) == 2
+    begin = rig.states[len(states) - len(last)][0]
+    for (t0, state), (t1, _) in zip(rig.states[-len(last):-1], rig.states[-len(last) + 1:], strict=True):
+        closest = gaps(t0, t1).min()                                                    # a transfer may come to 12 mm, a lane to its depth
+        assert closest > (-DEPTH - 0.001 if state.startswith("LANE") else 0.0115), f"{state}: {1000 * closest:.1f} mm"
     print(f"\nSTOPPED after {np.round(took, 3)} s (planning, transfer, lane), arm at rest after {np.round(rest, 3)} s; {len(lanes)} "
           f"lanes, coverage {plan['coverage']:.2f}, run of {rig.states[-1][0] - begin:.0f} s")
     assert max(took) < 0.5 and max(rest) < 0.5
