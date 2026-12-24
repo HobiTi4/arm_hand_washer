@@ -90,8 +90,12 @@ def rig(tmp_path_factory):
     the start of a lane."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("window_washer_msgs.msg")
-    from window_washer.executor import ArmExecutor
+    from window_washer import executor
 
+    # CI machines stand still for more than 0.3 s now and then, and the executor is right to stop then. That it does so is
+    # checked in ros_ws/src/window_washer/test/test_executor.py; here it would only end the test.
+    patience = pytest.MonkeyPatch()
+    patience.setattr(executor, "STALE_AFTER", 3.0)
     log = open(tmp_path_factory.mktemp("executor") / "nodes.log", "w")
     out = dict(stdout=log, stderr=subprocess.STDOUT)
     procs = [start(["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"], **out),
@@ -99,8 +103,9 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
     node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC),
+                                                         "-p", "max_lag:=3.0",            # for the same reason
                                                          "-p", "max_arm_speed:=0.5"])     # shorter transfers, quicker test
-    arm, recorder = ArmExecutor(node), Recorder(node)
+    arm, recorder = executor.ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
     try:
@@ -114,6 +119,7 @@ def rig(tmp_path_factory):
             stop(p)
         rclpy.try_shutdown()
         spinner.join(5)
+        patience.undo()
         log.close()
 
 
@@ -138,6 +144,7 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
         trajectories.append(trajectory)
         t0 = time.monotonic()
         run(trajectory, what)
+        time.sleep(0.3)                                                 # for joint states that arrive late
         marks.append((t0, time.monotonic()))
     monkeypatch.setattr(arm, "_run", noted)
     arm.run_plan(WipePlan(WINDOW, -0.02, lanes, 0.1), lambda state, detail="": states.append(format_state(state, detail)))
