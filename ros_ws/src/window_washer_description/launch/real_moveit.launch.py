@@ -21,6 +21,7 @@ _spec.loader.exec_module(tool)
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_ip", description="xArm controller IP (no default on purpose)"),
+        tool.planner_setting(),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution(
                 [FindPackageShare("xarm_moveit_config"), "launch", "_robot_moveit_realmove.launch.py"])),

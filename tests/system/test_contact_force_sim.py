@@ -97,7 +97,7 @@ def test_no_contact_estimates_zero():
 def test_zeroing_does_not_hide_a_pressed_blade(pressed):
     """Zeroed at home, then again next to the glass: accepted in the air, refused when the blade already presses on it."""
     rng = np.random.default_rng(0)
-    model, home_q = ArmModel(str(simlib.TOOL_XML)), np.array([-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69])
+    model, home_q = ArmModel(str(simlib.TOOL_XML)), np.array([-0.63, -0.72, -0.61, 1.4, 1.0, 1.56, -0.66])
     bias = 0.02 * np.array(generate.TAU_LIMIT) * [1, -1, 1, -1, 1, 1, -1]
 
     def samples(q, tau):

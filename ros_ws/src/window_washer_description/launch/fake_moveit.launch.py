@@ -15,6 +15,7 @@ _spec.loader.exec_module(tool)
 
 def generate_launch_description():
     return LaunchDescription([
+        tool.planner_setting(),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution(
                 [FindPackageShare("xarm_moveit_config"), "launch", "_robot_moveit_fake.launch.py"])),
