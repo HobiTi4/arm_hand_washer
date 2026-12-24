@@ -6,12 +6,15 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      target: ros             # not the last stage, which has the workspace built in (docker/run.sh)
     network_mode: host        # DDS and Ethernet access to the xArm controller
     volumes:
       - ..:/project
       - /tmp/.X11-unix:/tmp/.X11-unix   # X11 for RViz: WSLg and Linux; on macOS via XQuartz
     environment:
       - DISPLAY
+      # as in the image: no nodes of other computers in the same network, see the Dockerfile
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
       # ros2 launch logs (RViz, MoveIt, ...) go to the mounted project instead of ~/.ros/log inside the container,
       # so they are visible from the host and survive `run --rm`; ros_ws/log/ is gitignored
       - ROS_LOG_DIR=/project/ros_ws/log/ros
