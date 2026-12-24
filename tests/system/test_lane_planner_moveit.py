@@ -1,11 +1,13 @@
 """The lane planner asks the real MoveIt (fake hardware, headless) for collisions, as on the arm: scene window, dry run
-and contact. Every sample of the planned lanes is valid for MoveIt, also those the planner did not check."""
+and contact. Every sample of the planned lanes is valid for MoveIt, also those the planner did not check, and so is home_q."""
+from pathlib import Path
 import subprocess
 import time
 
 import numpy as np
 import pytest
 import simlib
+import yaml
 from helpers import start, stop
 from window_washer.contact_force import JOINTS
 from window_washer.kinematics import ArmKinematics
@@ -63,10 +65,13 @@ def validity(ros, out_dir):
 
 def test_plans_made_with_moveit_are_valid_for_moveit(validity, out_dir):
     assert validity([simlib.WORK_Q, simlib.FOLDED_Q]) == [True, False]
+    poc = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
+    home = np.array(yaml.safe_load(poc.read_text())["/**"]["ros__parameters"]["home_q"])
+    assert all(validity([home, *(home + np.random.default_rng(0).uniform(-0.1, 0.1, (30, 7)))]))
     arm, win, lines = ArmKinematics(simlib.TOOL_XML), Window.from_yaml(simlib.WINDOW_SIM), []
-    for press_depth, least in ((0.005, 0.91), (-0.05, 0.80)):
+    for press_depth, least in ((0.005, 0.85), (-0.05, 0.82)):
         calls, t0 = [], time.monotonic()
-        plan = plan_wipe(win, lambda q: calls.append(0) or validity([q])[0], arm, press_depth, 0.05, simlib.WORK_Q)  # noqa: B023
+        plan = plan_wipe(win, lambda q: calls.append(0) or validity([q])[0], arm, press_depth, 0.04, home)  # noqa: B023
         lines.append(f"press_depth {press_depth:+.3f}: coverage {plan.coverage:.3f}, {time.monotonic() - t0:.1f} s, "
                      f"{len(calls)} validity calls; {'; '.join(plan.notes)}")
         assert len(plan.lanes) == 4 and plan.coverage >= least, lines

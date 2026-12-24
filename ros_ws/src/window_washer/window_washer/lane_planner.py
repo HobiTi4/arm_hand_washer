@@ -3,8 +3,8 @@
 The arm has 7 joints for a 6-dof TCP pose, so every point of a lane has whole families of joint solutions, and most of
 them run into a joint limit or an obstacle further down the lane. Per lane:
  1. IK from many random joint positions, each for a random height of the lane;
- 2. every solution is moved within its family away from the joint limits, then followed up and down the lane in 2 cm
-    steps for as long as the limits allow (all at once, batched), and duplicates are dropped;
+ 2. every solution is moved within its family away from the joint limits, where most of them turn out to be the same;
+    the distinct ones are followed up and down the lane in 2 cm steps for as long as the limits allow (batched);
  3. is_valid (collisions) cuts what is left to the longest valid stretch.
 Then one path per lane is chosen: first the wiped height, then little joint motion, distance from the joint limits and
 short transfers between the lanes. The chosen paths are timed, solved again exactly for every sample and checked again.
@@ -113,7 +113,7 @@ class _Lane:
         first = np.linspace(0, len(self.nodes) - 1, START_HEIGHTS).round().astype(int)[np.arange(SEEDS) % START_HEIGHTS]
         q, ok = arm.ik(rng.uniform(lo, hi, (SEEDS, 7)), self.nodes[first], self.R)
         q[:, ::2] = (q[:, ::2] + np.pi) % (2 * np.pi) - np.pi                     # joints 1, 3, 5, 7 turn all the way round
-        for _ in range(40):
+        for _ in range(40):                                  # solutions of one family meet: half the calls of is_valid
             first = first[ok]
             q, ok = _centre(arm, q[ok], self.nodes[first], self.R, 0.1)
         ok &= inside(q)
