@@ -8,8 +8,10 @@ import numpy as np
 import pytest
 import simlib
 from make_scene import make_scene
+from test_safety import KIN, LIMITS
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import APPROACH_SPEED, JOINT_MARGIN, MAX_JOINT_ACCEL, MAX_JOINT_SPEED, plan_wipe
+from window_washer.safety import check_plan
 from window_washer.scene_objects import STAND_MARGIN, load_params, stand_box
 from window_washer.window import Window
 
@@ -49,6 +51,10 @@ def case(request, tmp_path_factory):
     hits = lambda q: simlib.contacts(m, d, q) - {("glass", "tool_rubber")}
     plan = plan_wipe(window, lambda q: not hits(q), ARM, press_depth, SPEED, simlib.WORK_Q)
     return SimpleNamespace(window=window, press_depth=press_depth, least=least, cut=cut, hits=hits, plan=plan, real=real)
+
+
+def test_plan_passes_the_safety_checks(case):
+    assert check_plan(case.plan, LIMITS, KIN) == []
 
 
 def test_plan_covers_the_window_and_says_what_is_left_out(case):

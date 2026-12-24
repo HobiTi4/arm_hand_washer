@@ -38,8 +38,10 @@ from window_washer_msgs.msg import Window as WindowMsg
 from window_washer.contact_force import JOINTS, ArmModel
 from window_washer.scene_objects import Box, load_params, stand_box, window_boxes
 from window_washer.scene_objects_node import collision_object
-from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_transfer
+from window_washer.kinematics import ArmKinematics
+from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_retreat, check_transfer, lane_velocities
 from window_washer.safety_monitor import read_limits
+from window_washer.simple_paths import straight_back
 from window_washer.stall_guard import goal_tolerances
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
@@ -50,6 +52,8 @@ STALE_AFTER = 0.3                # [s] joint states older than this: the arm's p
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
+NEAR = 0.04                      # [m] a blade closer to the surface than this has to back_off() ...
+BACK = (0.05, 0.02)              # [m] ... until it is this far off it: the short way if the long one is not free (1 of 8 poses at 0.75 m)
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
 PLANS = 8                        # per transfer: MoveIt plans at random, some plans fail and some make large detours
 _ERROR_NAMES = {v: n for n in dir(MoveItErrorCodes) if n.isupper() and isinstance(v := getattr(MoveItErrorCodes, n), int)}
@@ -72,7 +76,7 @@ class ArmExecutor:
         self._surroundings = load_params(_parameter(node, "scene_file", os.path.join(share, "config", "scene_sim.yaml")))
         self._stand = stand_box(self._surroundings.pop("stand_size"))
         model = os.path.join(share, "mjcf", "xarm7_tool.xml")
-        self._model, self._kin = ArmModel(model), SafetyModel(model)                # TCP speeds, safety checks
+        self._model, self._kin, self._ik = ArmModel(model), SafetyModel(model), ArmKinematics(model)   # speeds, checks, back_off
         self._stopped = None                               # reason of the stop; None = motions are allowed
         self._joints = (float("-inf"), None)               # (time of arrival, q)
         self._window = None
@@ -135,7 +139,34 @@ class ArmExecutor:
             valid += [_wait(f, 10.0, "MoveIt state validity").valid for f in futures]
         return valid
 
+    def gap(self):
+        """Distance [m] of the blade in front of the current surface, negative behind it; inf if there is no window."""
+        window, (tcp, blade, _) = self._window, self._kin.fk(self.current_q())
+        return np.inf if window is None else -blade_depth(window, tcp, blade)
+
     # --- motion
+
+    def back_off(self):
+        """The first motion after a stop with the blade on or near the surface: slowly straight back along its normal. Does
+        nothing if the blade is NEAR or more in front of it."""
+        with self._motion():
+            gap, window, why = self.gap(), self._window, ""
+            if gap >= NEAR:
+                return
+            for back in BACK:
+                if gap > back - 0.002:
+                    return                                 # the long way is not free, but a transfer may start here
+                try:
+                    t, q = straight_back(window, self.current_q(), self._ik, back - gap)
+                    why = "; ".join(check_retreat(t, q, window, self._limits, self._kin))
+                except ValueError as e:
+                    why = str(e)
+                if not why and not all(self.are_valid([*q[::5], q[-1]])):
+                    why = "MoveIt sees a collision or a joint limit"
+                if not why:
+                    return self.run_path(t, q, "way back from the surface")
+            raise ArmError(f"the blade is {1000 * gap:.0f} mm in front of the surface and the arm cannot go straight back "
+                           f"({why}): move it by hand, best to home_q")
 
     def move_to(self, q):
         """Transfer to q: planned by MoveIt around the scene, the TCP never faster than the parameter transfer_speed.
@@ -165,11 +196,9 @@ class ArmExecutor:
         every point, which shows up as force peaks of ~100 N in the estimate from the joint torques.
         """
         with self._motion():
-            velocities = np.gradient(q, t, axis=0)
-            velocities[[0, -1]] = 0.0
             points = [JointTrajectoryPoint(positions=qi.tolist(), velocities=v.tolist(),
                                            time_from_start=Duration(seconds=float(ti)).to_msg())
-                      for ti, qi, v in zip(t, q, velocities, strict=True)]
+                      for ti, qi, v in zip(t, q, lane_velocities(t, q), strict=True)]
             self._run(JointTrajectory(joint_names=JOINTS, points=points), what)
 
     def run_plan(self, plan, on_state=lambda state, detail="": None):
@@ -295,7 +324,8 @@ class ArmExecutor:
                 continue
             self._slow_down(trajectory)
             problems = check_transfer([_seconds(p.time_from_start) for p in trajectory.points],
-                                      [p.positions for p in trajectory.points], self._window, self._limits, self._kin)
+                                      [p.positions for p in trajectory.points],
+                                      [p.velocities for p in trajectory.points], self._window, self._limits, self._kin)
             if problems:
                 why = "; ".join(problems)
             elif best is None or _duration(trajectory) < _duration(best):

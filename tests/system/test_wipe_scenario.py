@@ -16,7 +16,7 @@ from window_washer.window import Window
 
 DEPTH = -0.02
 # faster than the arm may ever be, to keep the test short
-FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.2, max_tcp_speed=0.4, max_joint_speed=2.0)
+FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.12, max_tcp_speed=0.25, max_joint_speed=1.0)
 
 
 @pytest.fixture

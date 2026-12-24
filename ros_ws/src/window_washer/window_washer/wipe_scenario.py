@@ -33,22 +33,20 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.executor import OFF_SURFACE, ArmError, ArmExecutor
+from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import PlanningError, plan_wipe
 from window_washer.run_log import format_plan
-from window_washer.safety import SafetyModel, blade_depth, check_plan, check_retreat, check_transfer
+from window_washer.safety import SafetyModel, check_plan, check_transfer, lane_velocities
 from window_washer.safety_monitor import read_limits
-from window_washer.simple_paths import joint_line, straight_back
+from window_washer.simple_paths import joint_line
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import (BACK_OFF, DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_STATES, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE,
+from window_washer.topics import (DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_STATES, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE,
                                   PLAN_MARKERS_TOPIC, PLANNING, RESET_SERVICE, SEARCHING, START_SERVICE, STATE_TOPIC, STOP_TOPIC,
                                   STOPPED, TRANSFER, WAIT_CONFIRM, format_state)
 from window_washer.window import Window, quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
-NEAR = 0.04                     # [m] after a stop a blade closer to the surface than this first goes straight back ...
-BACK = (0.05, 0.02)             # [m] ... until it is this far off it: the short way if the long one is not free (1 of 8 poses at 0.75 m)
 SAME_WINDOW = 0.001             # [m] a corner of /window may differ by this and it is still the same window
 VIEW_TIME, LAST_VIEW_TIME = 3.0, 30.0   # [s] at a view pose, at the last one: window_gate needs 30 results
 STAND_TIME = 1.2                # [s] the arm stands still before the force is zeroed (contact_monitor averages 1 s)
@@ -148,7 +146,7 @@ class WipeScenario(Node):
             if state not in (IDLE, DONE, WAIT_CONFIRM):
                 raise ArmError(f"the run is going on ({format_state(state, self.detail)})")
             self.check_parts(searching=self.camera and state != WAIT_CONFIRM)
-            if state == WAIT_CONFIRM and plan.press_depth >= 0 and self.gap() > OFF_SURFACE:
+            if state == WAIT_CONFIRM and plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
                 self.zero_force(contact=True)
             phase, text = ((self.wipe, "the arm wipes") if state == WAIT_CONFIRM else
                            (self.search, "the arm searches the window") if self.camera else (self.make_plan, "planning, the arm stands"))
@@ -256,48 +254,18 @@ class WipeScenario(Node):
 
     # ------------------------------------------------------------------------------------------------ the phases
 
-    def gap(self):
-        """Distance [m] of the blade in front of the last known surface, negative behind it; inf without a window."""
-        tcp, blade, _ = self.safety.fk(self.arm.current_q())
-        return np.inf if self.window is None else -blade_depth(self.window, tcp, blade)
-
-    def leave_surface(self, state):
-        """Begins a phase with motion: publishes `state`. If the last run was stopped with the blade on or near the surface, the
-        arm first goes slowly straight back from it."""
-        gap = self.gap()
-        if gap < NEAR:
-            self.get_logger().info(f"the blade is {1000 * gap:.0f} mm in front of the surface: straight back first")
-            self.set_state(state, BACK_OFF)                 # safety_monitor: the force may still be over the limit that stopped the arm
-            path = self.way_back(gap)
-            if path:
-                self.arm.run_path(*path, "way back from the surface")
-        self.set_state(state)
-
-    def way_back(self, gap):
-        """(t, q) straight back from the surface, None if the long way is not free but a transfer may start here."""
-        why = ""
-        for back in BACK:
-            if gap > back - 0.002:
-                return None
-            try:
-                t, q = straight_back(self.window, self.arm.current_q(), self.kinematics, back - gap)
-                self.check_path(q, check_retreat(t, q, self.window, self.limits, self.safety))
-                return t, q
-            except (ArmError, ValueError) as e:
-                why = e
-        raise ArmError(f"the blade is {1000 * gap:.0f} mm in front of the surface and the arm cannot go straight back: {why}. "
-                       "Move it by hand, best to home_q")
-
-    def check_path(self, q, problems):
-        """ArmError if there are problems or MoveIt does not accept every pose of the path q (n, 7)."""
-        if not all(self.arm.are_valid([*q[::5], q[-1]], need_window=False)):
-            problems = [*problems, "MoveIt sees a collision or a joint limit"]
-        if problems:
-            raise ArmError("; ".join(problems))
+    def leave_surface(self):
+        """If the last run was stopped with the blade on or near the surface: slowly straight back from it. In the state TRANSFER,
+        safety_monitor then accepts that the force starts above the limit that stopped the arm."""
+        if self.arm.gap() < NEAR:
+            self.set_state(TRANSFER)
+            self.arm.back_off()
 
     def search(self):
         """The arm goes through the view poses until window_gate publishes a window that is newer than the last one."""
-        self.leave_surface(SEARCHING)
+        self.leave_surface()
+        self.set_state(SEARCHING)
+        self.wait(0.3)                                      # window_gate refuses a search in TRANSFER: it has to hear of the new state
         old = self.window_stamp
         for name in (PERCEPTION_RESET_SERVICE, NEW_SEARCH_SERVICE):
             done, why = self.call(name)
@@ -319,10 +287,15 @@ class WipeScenario(Node):
 
     def go_straight(self, q):
         """Straight in the joints, as the view poses were tested: a planner might make a detour through a window it does not know."""
-        t, path = joint_line(self.arm.current_q(), q, self.kinematics, self.arm.transfer_speed, self.limits.max_joint_speed)
-        if len(t) > 1:
-            self.check_path(path, check_transfer(t, path, NEAREST_SURFACE, self.limits, self.safety))
-            self.arm.run_path(t, path, "way to the view pose")
+        t, path = joint_line(self.arm.current_q(), q, self.safety, self.arm.transfer_speed, self.limits.max_joint_speed)
+        if len(t) < 2:
+            return
+        problems = check_transfer(t, path, lane_velocities(t, path), NEAREST_SURFACE, self.limits, self.safety)
+        if not all(self.arm.are_valid([*path[::5], path[-1]], need_window=False)):
+            problems.append("MoveIt sees a collision or a joint limit")
+        if problems:
+            raise ArmError(f"the way to the view pose is not free: {'; '.join(problems)}. Move the arm by hand, best to home_q")
+        self.arm.run_path(t, path, "way to the view pose")
 
     def make_plan(self):
         """PLANNING -> WAIT_CONFIRM. The arm stands. Starts again whenever /window changes."""
@@ -354,7 +327,7 @@ class WipeScenario(Node):
         problems = check_plan(plan, self.limits, self.safety)
         if not is_valid(self.home_q):
             problems.append("the arm cannot go home afterwards: MoveIt sees a collision in home_q")
-        if self.gap() >= NEAR and not is_valid(self.arm.current_q()):
+        if self.arm.gap() >= NEAR and not is_valid(self.arm.current_q()):
             problems.append("MoveIt sees a collision where the arm stands now: move it by hand, best to home_q")
         if problems:
             raise ArmError(f"the plan is not safe: {'; '.join(problems)}")
@@ -376,7 +349,8 @@ class WipeScenario(Node):
             if state == LANE and force_known:               # the arm stands at the approach pose
                 force_known = self.zero_force(contact)
             self.set_state(state, detail)
-        self.leave_surface(TRANSFER)
+        self.leave_surface()
+        self.set_state(TRANSFER)
         force_known = self.zero_force(contact)
         self.arm.run_plan(self.plan, on_motion)
         self.set_state(TRANSFER)

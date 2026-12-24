@@ -8,9 +8,8 @@ from test_safety import KIN, LIMITS
 from window_washer.arm_sim import ArmSim
 from window_washer.contact_force import ArmModel
 from window_washer.kinematics import ArmKinematics
-from window_washer.safety import BACK_OFF_MARGIN, TICK, Watchdog, blade_depth, check_retreat
+from window_washer.safety import FORCE_MARGIN, TICK, Watchdog, blade_depth, check_retreat
 from window_washer.simple_paths import straight_back
-from window_washer.topics import BACK_OFF
 
 
 def test_way_back_from_an_overload(tmp_path):
@@ -45,18 +44,16 @@ def test_way_back_from_an_overload(tmp_path):
     gap = -blade_depth(WINDOW, *KIN.fk(sim.q)[:2])
     t, q = straight_back(WINDOW, sim.q.copy(), ArmKinematics(sim.m), 0.05 - gap)
     assert check_retreat(t, q, WINDOW, LIMITS, KIN) == []
-    dog.on_state(f"TRANSFER: {BACK_OFF}")
+    dog.on_state("TRANSFER")
     begin = len(true)
     sim.start(t, q, np.gradient(q, t, axis=0))
     run(t[-1] + 0.5)
     back = np.array(true[begin:])
     print(f"\npressed with {held:.0f} N, on the way back at most {back.max():.1f} N, off the glass after "
           f"{0.01 * np.count_nonzero(back > 0):.1f} s, alarm: {dog.alarm}")
-    assert dog.alarm is None and back.max() < BACK_OFF_MARGIN * held and back[-1] == 0
+    assert dog.alarm is None and back.max() < held + 3 and back[-1] == 0
 
-    dog.on_state("STOPPED: again")                                                      # without the detail it would be stopped again
-    dog.on_state("TRANSFER")
-    for _ in range(20):
+    for _ in range(20):                                                                 # pressed again on the same way: stopped
         now += 0.01
-        dog.on_force(now, held)
+        dog.on_force(now, LIMITS.max_contact_force + FORCE_MARGIN)
     assert "contact force" in dog.alarm

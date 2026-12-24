@@ -306,7 +306,7 @@ def test_a_blade_on_the_surface_first_goes_straight_back(make):
     o.stop_pub.publish(String(data="operator"))
     o.until(lambda: o.states[-1].startswith("STOPPED"))
     arm.q = lane.q[len(lane.q) // 2]                                                   # pressed, in the middle of the lane
-    assert o.scenario.gap() == pytest.approx(-0.005, abs=1e-3)
+    assert o.scenario.arm.gap() == pytest.approx(-0.005, abs=1e-3)
     assert o.call(RESET_SERVICE)[0]
     o.start("WAIT_CONFIRM")
     assert len(arm.motions) == 2                                                       # planned with the blade on the surface

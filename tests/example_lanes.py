@@ -35,12 +35,12 @@ def lane_at(points, window=WINDOW, q0=simlib.WORK_Q, drag_deg=10.0):
     return np.array(out)
 
 
-def make_lane(u, press_depth=0.005, speed=0.04, approach_speed=0.015, dt=0.1, v_top=V_TOP, v_bottom=-0.48, q0=None, **kwargs):
+def make_lane(u, press_depth=0.005, speed=0.04, approach_speed=0.015, retract_speed=0.015, dt=0.1, v_top=V_TOP, v_bottom=-0.48, q0=None, **kwargs):
     """LanePath of one lane: approach, wipe, retract, each with a smooth start and stop (cosine speed profile)."""
     off = max(APPROACH_DIST, -press_depth)
     corners = np.array([[u, v_top, off], [u, v_top, -press_depth], [u, v_bottom, -press_depth], [u, v_bottom, off]])
     points, times = [corners[:1]], [np.zeros(1)]
-    for a, b, peak in zip(corners[:-1], corners[1:], (approach_speed, speed, approach_speed), strict=True):
+    for a, b, peak in zip(corners[:-1], corners[1:], (approach_speed, speed, retract_speed), strict=True):
         duration = np.pi / 2 * np.linalg.norm(b - a) / peak
         s = np.linspace(0, 1, int(np.ceil(duration / dt)) + 1)[1:]          # empty for the approach of a dry run
         points.append(a + (0.5 - 0.5 * np.cos(np.pi * s))[:, None] * (b - a))

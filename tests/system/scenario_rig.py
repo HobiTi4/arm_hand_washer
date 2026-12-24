@@ -15,7 +15,7 @@ from window_washer.topics import (JOINT_STATES_TOPIC, RESET_SERVICE, START_SERVI
 POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 HOME = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"]
 # the real entry point; transfers at the full joint speed, the limits of the TCP stay as they are given
-FAST = "import window_washer.executor as e; e.JOINT_SPEED_SCALE = 0.6; from window_washer.wipe_scenario import main; main()"
+FAST = "import window_washer.executor as e; e.JOINT_SPEED_SCALE = 0.4; from window_washer.wipe_scenario import main; main()"
 
 
 def node_command(name, **parameters):

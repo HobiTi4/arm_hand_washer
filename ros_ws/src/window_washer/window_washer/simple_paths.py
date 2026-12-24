@@ -19,16 +19,17 @@ def straight_back(window, q, arm, distance):
     return t, np.array(path)
 
 
-def joint_line(start, goal, arm, tcp_speed, joint_speed):
-    """(t, q (n, 7)): every joint turns evenly from `start` to `goal`, with the TCP and the joints within the two speeds.
-    A single point if the arm is there already."""
+def joint_line(start, goal, kin, speed, joint_speed):
+    """(t, q (n, 7)): every joint turns evenly from `start` to `goal`; no point of the arm or the tool is faster than `speed`
+    [m/s], no joint than `joint_speed` [rad/s]. kin: safety.SafetyModel. A single point if the arm is there already."""
     start, goal = np.asarray(start, float), np.asarray(goal, float)
     turn = np.abs(goal - start).max()
     if turn < 1e-3:
         return np.zeros(1), start[None]
     x = np.linspace(0, 1, 2 + int(turn / 0.01))
-    p, _ = arm.fk(start + x[:, None] * (goal - start))
-    fastest = np.linalg.norm(np.diff(p, axis=0), axis=1).max() * (len(x) - 1)       # [m] of the TCP per whole line, where it is fastest
-    length = max(fastest, turn * tcp_speed / joint_speed)
-    t, s = speed_profile(length, tcp_speed)
+    tcp, _, points = kin.path(start + x[:, None] * (goal - start))
+    points = np.concatenate([tcp[:, None], points], axis=1)
+    fastest = np.linalg.norm(np.diff(points, axis=0), axis=2).max() * (len(x) - 1)  # [m] of the fastest point per whole line
+    length = max(fastest, turn * speed / joint_speed)
+    t, s = speed_profile(length, speed)
     return t, start + (s / length)[:, None] * (goal - start)
