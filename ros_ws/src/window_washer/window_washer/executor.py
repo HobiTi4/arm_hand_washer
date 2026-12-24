@@ -21,9 +21,8 @@ import numpy as np
 from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from ament_index_python.packages import get_package_share_directory
-from builtin_interfaces.msg import Duration as DurationMsg
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import JointTolerance
+from control_msgs.msg import JointTrajectoryControllerState
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import (Constraints, JointConstraint, MoveItErrorCodes, PlanningScene, PlanningSceneComponents,
                              RobotState)
@@ -42,7 +41,7 @@ from window_washer.scene_objects import Box, floor_box, load_kinds, stand_box, w
 from window_washer.scene_objects_node import collision_object
 from window_washer.safety import CLEARANCE, SafetyModel, check_transfer
 from window_washer.safety_monitor import read_limits
-from window_washer.stall_guard import path_tolerance
+from window_washer.stall_guard import goal_tolerances
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
@@ -50,7 +49,6 @@ from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 GROUP = "xarm7"                  # MoveIt planning group
 STALE_AFTER = 0.3                # [s] joint states older than this: the arm's position is unknown
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
-GOAL_TOLERANCE = 0.01            # [rad] per joint at the end of a path
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
@@ -79,14 +77,18 @@ class ArmExecutor:
             config, _parameter(node, "scene_file", os.path.join(config, "scene_sim.yaml")))
         model = os.path.join(share, "mjcf", "xarm7_tool.xml")
         self._model, self._kin = ArmModel(model), SafetyModel(model)                # TCP speeds, safety checks
+        self._max_lag = _parameter(node, "max_lag", 0.15)
         self._stopped = None                               # reason of the stop; None = motions are allowed
         self._joints = (float("-inf"), None)               # (time of arrival, q)
+        self._controller_seen = float("-inf")              # time of the controller's last state message
         self._window = None
         self._scene_checked = float("-inf")                # time of the last _check_scene that found everything
         self._busy = threading.RLock()                     # held during a motion or a whole plan
         group = ReentrantCallbackGroup()                   # answers arrive even while a callback of the node blocks here
         node.create_subscription(JointState, JOINT_STATES_TOPIC, self._on_joint_states, qos_profile_sensor_data,
                                  callback_group=group)
+        node.create_subscription(JointTrajectoryControllerState, TRAJECTORY_ACTION.rsplit("/", 1)[0] + "/controller_state",
+                                 self._on_controller_state, qos_profile_sensor_data, callback_group=group, raw=True)
         node.create_subscription(WindowMsg, WINDOW_TOPIC, self._on_window, WINDOW_QOS, callback_group=group)
         node.create_subscription(String, STOP_TOPIC, lambda m: self.stop(m.data), 10, callback_group=group)
         self._validity = node.create_client(GetStateValidity, "/check_state_validity", callback_group=group)
@@ -108,6 +110,7 @@ class ArmExecutor:
                     if not ready:
                         raise ArmError(f"{name} is not running")
                 self.current_q()
+                self._check_controller()
                 self._check_scene()
                 return
             except ArmError as e:
@@ -206,6 +209,15 @@ class ArmExecutor:
         position = dict(zip(msg.name, msg.position, strict=False))
         if all(j in position for j in JOINTS):
             self._joints = (time.monotonic(), np.array([position[j] for j in JOINTS]))
+
+    def _on_controller_state(self, _):
+        self._controller_seen = time.monotonic()
+
+    def _check_controller(self):
+        """The controller publishes its state only while it is active. One that is still starting accepts a goal, too, and
+        then replaces it by "hold"."""
+        if time.monotonic() - self._controller_seen > 1.0:
+            raise ArmError("the trajectory controller is not active")
 
     def _on_window(self, msg):
         try:
@@ -326,17 +338,15 @@ class ArmExecutor:
     def _run(self, trajectory, what):
         """Send a trajectory that starts where the arm stands and wait for its end."""
         self._check_not_stopped(what)                      # a stop may have come while MoveIt was planning
+        self._check_controller()
         off = np.abs(self.current_q() - trajectory.points[0].positions).max()
         if not off <= AT_POSE:
             raise ArmError(f"{what} refused: the arm is {off:.3f} rad away from its first point")
-        # further from the path than this the controller aborts instead of catching up with a jump (see stall_guard). It
-        # does not check the path after the last point: there the goal tolerance has to hold at once (1 ms; 0 = default)
-        on_path = path_tolerance([_seconds(p.time_from_start) for p in trajectory.points],
-                                 np.array([p.positions for p in trajectory.points]))
-        goal = FollowJointTrajectory.Goal(             # its header.stamp stays 0: starts now, no wall clock involved
-            trajectory=trajectory, goal_time_tolerance=DurationMsg(nanosec=1_000_000),
-            path_tolerance=[JointTolerance(name=j, position=float(x)) for j, x in zip(JOINTS, on_path, strict=True)],
-            goal_tolerance=[JointTolerance(name=j, position=GOAL_TOLERANCE) for j in JOINTS])
+        # with these tolerances the controller aborts after a freeze of the computer, instead of catching up with a jump;
+        # header.stamp stays 0: the motion starts now, no wall clock involved
+        tolerances = goal_tolerances(np.array([_seconds(p.time_from_start) for p in trajectory.points]),
+                                     np.array([p.positions for p in trajectory.points]), self._max_lag)
+        goal = FollowJointTrajectory.Goal(trajectory=trajectory, **tolerances)
         accepted = self._action.send_goal_async(goal)
         # a stop that overtook the goal on its way to the controller found nothing to cancel: cancel again
         accepted.add_done_callback(lambda _: self._stopped is not None and self.stop(self._stopped))
@@ -368,8 +378,10 @@ class ArmExecutor:
         if response.status == GoalStatus.STATUS_CANCELED:  # by safety_monitor; its reason may still be on the way
             time.sleep(0.2)
             self._check_not_stopped(what)
-        if response.result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED:
-            raise ArmError(f"{what}: the arm fell behind its path: the computer froze for a moment, or the arm is blocked")
+        if response.result.error_code in (FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED,
+                                          FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED):
+            raise ArmError(f"{what}: the arm fell behind its path: the computer froze for a moment, or the arm is blocked or "
+                           f"lags ({response.result.error_string})")
         if response.status != GoalStatus.STATUS_SUCCEEDED:
             raise ArmError(f"{what}: ended by the controller (status {response.status}, error "
                            f"{response.result.error_code} {response.result.error_string})")

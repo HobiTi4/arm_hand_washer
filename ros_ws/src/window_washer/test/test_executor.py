@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import rclpy
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
@@ -19,6 +20,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from window_washer.contact_force import JOINTS
 from window_washer.executor import ArmError, ArmExecutor
+from window_washer.stall_guard import goal_tolerances
 from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 
 POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
@@ -28,17 +30,21 @@ LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7
 class FakeController:
     """Trajectory action + joint states of an arm that stands at 0. `ends`: the goal's final state, None = never ends."""
     accepts, accept_delay, accepts_cancel, publishes, ends, error, closing = True, 0.0, True, True, "succeed", 0, False
+    active = True
 
     def __init__(self, node):
         self.goals, self.cancelled, self.trajectory = 0, 0, None
         group = ReentrantCallbackGroup()
         self.pub = node.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
+        self.state_pub = node.create_publisher(JointTrajectoryControllerState, "/xarm7_traj_controller/controller_state", 10)
         # steady clock: a step of the wall clock (WSL) would stop the joint states for as long
         node.create_timer(0.01, self.publish, callback_group=group, clock=Clock(clock_type=ClockType.STEADY_TIME))
         ActionServer(node, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, callback_group=group,
                      goal_callback=self.on_goal, cancel_callback=self.on_cancel)
 
     def publish(self):
+        if self.active:
+            self.state_pub.publish(JointTrajectoryControllerState(joint_names=JOINTS))
         if self.publishes:
             self.pub.publish(JointState(name=JOINTS, position=[0.0] * 7))
 
@@ -72,7 +78,8 @@ def rig():
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
-    while not (arm._action.server_is_ready() and arm._cancel.service_is_ready() and arm._joints[1] is not None):
+    while not (arm._action.server_is_ready() and arm._cancel.service_is_ready() and arm._joints[1] is not None
+               and arm._controller_seen > 0):
         assert time.monotonic() < deadline
         time.sleep(0.01)
     yield controller, arm
@@ -102,10 +109,9 @@ def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
     assert np.allclose([p.positions for p in points], LANE.q)
     assert np.allclose([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points], LANE.t)
     assert np.allclose([p.velocities for p in points], np.outer([0, 0.05, 0.05, 0.05, 0], np.ones(7)))
-    # after a freeze of the computer the controller must abort, not jump: 0.3 s of motion + 0.01 rad, start "now"
-    assert np.allclose([x.position for x in controller.goal.path_tolerance], 0.05 * 0.3 + 0.01)
-    assert [x.position for x in controller.goal.goal_tolerance] == [0.01] * 7
-    assert (controller.goal.goal_time_tolerance.sec, controller.goal.goal_time_tolerance.nanosec) == (0, 1_000_000)
+    # after a freeze of the computer the controller must abort, not jump; start "now", whatever the wall clock says
+    tolerances = goal_tolerances(LANE.t, LANE.q, 0.15)                 # max_lag of poc.yaml
+    assert all(getattr(controller.goal, name) == value for name, value in tolerances.items()) and len(tolerances) == 3
     assert controller.trajectory.header.stamp.sec == 0
 
 
@@ -118,12 +124,21 @@ def test_rejected_goal(rig):
     arm.run_lane(LANE)
 
 
-@pytest.mark.parametrize("error, reason", [(FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED, "computer froze.* or the arm is blocked"),
-                                           (FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED, "ended by the controller .*tolerance")])
+@pytest.mark.parametrize("error, reason", [(FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED, "computer froze .*tolerance"),
+                                           (FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED, "computer froze .*tolerance"),
+                                           (FollowJointTrajectory.Result.INVALID_GOAL, "ended by the controller .*tolerance")])
 def test_goal_aborted_by_the_controller(rig, error, reason):
     controller, arm = rig
     controller.ends, controller.error = "abort", error
     fails(arm, reason)
+
+
+def test_controller_that_is_not_active(rig):
+    controller, arm = rig
+    controller.active = False
+    time.sleep(1.2)
+    fails(arm, "controller is not active")
+    assert controller.goals == 0
 
 
 def test_goal_that_never_ends(rig):
