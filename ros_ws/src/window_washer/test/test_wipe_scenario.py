@@ -17,6 +17,7 @@ from window_washer_msgs.msg import Window as WindowMsg
 
 from window_washer import wipe_scenario
 from window_washer.contact_force import JOINTS
+from window_washer.contact_monitor import ZERO_TIME
 from window_washer.executor import ArmError, ArmExecutor
 from window_washer.lane_planner import plan_wipe
 from window_washer.topics import (FORCE_ZERO_SERVICE, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE, RESET_SERVICE,
@@ -33,7 +34,7 @@ PLANS = {}                      # of the tests so far, one takes seconds
 
 
 class PretendArm(ArmExecutor):
-    """Every motion takes 0.3 s and is noted in `motions`; stops, refusals and the order of a plan are those of ArmExecutor."""
+    """Every motion takes 0.2 s and is noted in `motions`; stops, refusals and the order of a plan are those of ArmExecutor."""
 
     def __init__(self, node):
         super().__init__(node)
@@ -57,7 +58,7 @@ class PretendArm(ArmExecutor):
 
     def _run(self, trajectory, what):
         self.motions.append(what)
-        for part in np.linspace(0, 1, 15):
+        for part in np.linspace(0, 1, 10):
             self._check_not_stopped(what)
             self.q = np.array(trajectory.points[int(part * (len(trajectory.points) - 1))].positions)
             time.sleep(0.02)
@@ -159,6 +160,8 @@ def make(monkeypatch):
         if key not in PLANS:
             PLANS[key] = plan_wipe(window, lambda q: True, arm, press_depth, *args)
         return PLANS[key]
+    assert wipe_scenario.STAND_TIME > ZERO_TIME                                        # real waits only cost time here
+    monkeypatch.setattr(wipe_scenario, "STAND_TIME", 0.2)
     monkeypatch.setattr(wipe_scenario, "ArmExecutor", PretendArm)
     monkeypatch.setattr(wipe_scenario, "plan_wipe", quick)
 
@@ -182,7 +185,7 @@ def test_a_run_from_start_to_done(make):
     arm = o.scenario.arm
     o.start("WAIT_CONFIRM")
     assert o.states[-1].startswith("WAIT_CONFIRM: press_depth=-0.0500 coverage=0.") and "notes=" in o.states[-1]
-    time.sleep(0.5)
+    time.sleep(0.2)
     assert arm.motions == [] and np.allclose(arm.q, o.scenario.home_q)                 # nothing moves before the second start
     o.start("DONE")
     lanes = o.scenario.plan.lanes
@@ -191,8 +194,8 @@ def test_a_run_from_start_to_done(make):
     assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", "TRANSFER", *order, "TRANSFER", "DONE"]
     assert [m.split()[0] for m in arm.motions] == ["transfer", "lane", "transfer", "lane", "transfer"]
     assert np.allclose(arm.q, o.scenario.home_q)
-    # the force is zeroed before the first motion and at the approach pose of every lane, after 1 s of rest
-    assert [n for n, _ in o.zeros] == [0, 1, 3] and all(rest > 1.0 for _, rest in o.zeros)
+    # the force is zeroed before the first motion and at the approach pose of every lane, after the arm has stood still
+    assert [n for n, _ in o.zeros] == [0, 1, 3] and all(rest >= 0.2 for _, rest in o.zeros)
     o.start("WAIT_CONFIRM")                                                            # another run needs its own two starts
     assert len(arm.motions) == 5
 
@@ -210,6 +213,11 @@ def test_starts_that_are_refused(make):
     o.refused("not 2 (window_source, window_manual)")
     o.remove("window_source")
     o.until(lambda: len(o.scenario.get_publishers_info_by_topic(WINDOW_TOPIC)) == 1)
+    o.node("old_scenario").create_publisher(String, STATE_TOPIC, WINDOW_QOS)
+    o.until(lambda: o.scenario.count_publishers(STATE_TOPIC) == 2)
+    o.refused("another wipe_scenario runs as well")
+    o.remove("old_scenario")
+    o.until(lambda: o.scenario.count_publishers(STATE_TOPIC) == 1)
     o.scenario.arm.missing = "no joint states for 1.00 s"
     o.refused("no joint states")
     o.scenario.arm.missing = ""

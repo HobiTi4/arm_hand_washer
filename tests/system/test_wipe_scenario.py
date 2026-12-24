@@ -26,6 +26,9 @@ def rig(ros, out_dir):
         yield r
     finally:
         r.close()
+        if r.joints:
+            t, q = zip(*r.joints, strict=True)
+            np.savez(out_dir / "wipe_scenario.npz", t=t, q=np.array(q), state_t=[t for t, _ in r.states], state=[s for _, s in r.states])
 
 
 def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):

@@ -65,7 +65,10 @@ class WipeScenario(Node):
         for name in ("press_depth", "approach_dist", "wipe_speed"):
             self.declare_parameter(name, Parameter.Type.DOUBLE)
         self.home_q = np.array(self.declare_parameter("home_q", Parameter.Type.DOUBLE_ARRAY).value, float)
-        self.camera = {"camera": True, "topic": False}[self.declare_parameter("window_from", "topic").value]
+        source = self.declare_parameter("window_from", "topic").value
+        if source not in ("topic", "camera"):
+            raise ValueError(f"window_from must be topic or camera, not {source!r}")
+        self.camera = source == "camera"
         self.view_poses = np.reshape(self.declare_parameter("view_poses", Parameter.Type.DOUBLE_ARRAY).value or [], (-1, 7))
         if self.camera and not len(self.view_poses):
             raise ValueError("window_from:=camera needs view_poses (config/poc.yaml)")
@@ -212,6 +215,8 @@ class WipeScenario(Node):
         sources = [p.node_name for p in self.get_publishers_info_by_topic(WINDOW_TOPIC)]
         if len(sources) > 1 or not (sources or searching):
             raise ArmError(f"{WINDOW_TOPIC} must come from exactly one node, not {len(sources)} ({', '.join(sources) or 'none runs'})")
+        if self.count_publishers(STATE_TOPIC) != 1:         # left over from an earlier launch: both would drive the arm
+            raise ArmError(f"another wipe_scenario runs as well ({self.count_publishers(STATE_TOPIC)} publishers on {STATE_TOPIC})")
         if not self.watched():
             raise ArmError(f"safety_monitor does not run (no publisher on {STOP_TOPIC})")
         needed = [NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE] if searching else []
@@ -221,6 +226,8 @@ class WipeScenario(Node):
         if missing:
             raise ArmError(f"nobody offers {', '.join(missing)}")
         self.arm.wait_ready(2.0, need_window=not searching)     # joint states, controller, MoveIt and its scene
+        if self.window is None and not searching:
+            raise ArmError(f"no window on {WINDOW_TOPIC} yet")
 
     def call(self, name):
         """(success, message) of a Trigger service."""
@@ -283,7 +290,7 @@ class WipeScenario(Node):
 
     def check_path(self, q, problems):
         """ArmError if there are problems or MoveIt does not accept every pose of the path q (n, 7)."""
-        if not all(self.arm.are_valid(q[::5], need_window=False)):
+        if not all(self.arm.are_valid([*q[::5], q[-1]], need_window=False)):
             problems = [*problems, "MoveIt sees a collision or a joint limit"]
         if problems:
             raise ArmError("; ".join(problems))
