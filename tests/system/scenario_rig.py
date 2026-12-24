@@ -8,8 +8,8 @@ import numpy as np
 import yaml
 from helpers import start, stop
 from window_washer.contact_force import JOINTS
-from window_washer.topics import (JOINT_STATES_TOPIC, RESET_SERVICE, START_SERVICE, STATE_TOPIC, STOP_TOPIC, STOPPED,
-                                  TRAJECTORY_ACTION, parse_state)
+from window_washer.topics import (JOINT_STATES_TOPIC, MEASURE, RESET_SERVICE, START_SERVICE, STATE_TOPIC, STOP_TOPIC, STOPPED,
+                                  TRAJECTORY_ACTION, WAIT_CONFIRM, parse_state)
 
 POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 HOME = yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"]
@@ -77,6 +77,9 @@ class Rig:
         return future.result().success, future.result().message
 
     def start(self):
+        """As an operator who reads the plan first: a start counts only 3 s after WAIT_CONFIRM and MEASURE began."""
+        if self.state in (WAIT_CONFIRM, MEASURE):
+            time.sleep(max(0.0, self.states[-1][0] + 3.2 - time.monotonic()))
         ok, message = self.call(START_SERVICE)
         assert ok, message
 

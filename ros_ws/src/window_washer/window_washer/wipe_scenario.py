@@ -37,7 +37,7 @@ from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import PlanningError, plan_wipe
 from window_washer.run_log import format_plan
-from window_washer.safety import SafetyModel, check_plan, check_transfer, lane_velocities
+from window_washer.safety import CLEARANCE, SafetyModel, check_plan, check_transfer, lane_velocities
 from window_washer.safety_monitor import read_limits
 from window_washer.simple_paths import joint_line
 from window_washer.strokes import BLADE_LENGTH
@@ -49,6 +49,8 @@ from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
 SAME_WINDOW = 0.001             # [m] a corner of /window may differ by this and it is still the same window
 VIEW_TIME, LAST_VIEW_TIME = 3.0, 60.0   # [s] at a view pose, at the last one: window_gate needs 30 results within 60 s
+READ_TIME = 3.0                 # [s] in WAIT_CONFIRM and MEASURE before a start counts: nobody has read the plan or left the gap sooner
+MOVED = 0.005                   # [rad] any joint: more than this and the arm does not stand still in MEASURE
 STAND_TIME = 1.2                # [s] the arm stands still before the force is zeroed (contact_monitor averages 1 s)
 ZERO_TRIES = 5
 DETOUR = 1.6                    # way of the TCP in a transfer / straight line, for the estimated duration only
@@ -74,7 +76,8 @@ class WipeScenario(Node):
 
         model = os.path.join(get_package_share_directory("window_washer_description"), "mjcf", "xarm7_tool.xml")
         self.arm, self.kinematics, self.safety = ArmExecutor(self), ArmKinematics(model), SafetyModel(model)
-        self.state, self.detail = "", ""
+        self.state, self.detail, self.state_since = "", "", 0.0
+        self.starting = threading.Lock()                    # held while a start is handled
         self.lock = threading.RLock()                       # of the state, the window and the plan
         self.window = self.window_stamp = self.plan = None
         self.worker = threading.Thread()                    # runs one phase of the run, see begin()
@@ -88,7 +91,8 @@ class WipeScenario(Node):
         self.create_subscription(String, STOP_TOPIC, lambda m: self.halt(m.data or "stop without a reason"), 10, callback_group=group())
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS, callback_group=group())
         self.create_subscription(Log, "/rosout", self.on_log, 100, callback_group=group())
-        self.create_service(Trigger, START_SERVICE, self.on_start, callback_group=group())
+        # reentrant: a second start is refused at once. In a queue it would run later, when nobody expects it
+        self.create_service(Trigger, START_SERVICE, self.on_start, callback_group=ReentrantCallbackGroup())
         self.create_service(Trigger, RESET_SERVICE, self.on_reset, callback_group=group())
         self.create_timer(0.2, self.watch, group(), Clock(clock_type=ClockType.STEADY_TIME))
         answers = ReentrantCallbackGroup()
@@ -102,7 +106,7 @@ class WipeScenario(Node):
         with self.lock:
             if self.state == STOPPED and state != IDLE:
                 raise ArmError(self.detail)
-            self.state, self.detail = state, str(detail)
+            self.state, self.detail, self.state_since = state, str(detail), time.monotonic()
             self.state_pub.publish(String(data=format_state(state, detail)))
             self.get_logger().info(f"--- {format_state(state, detail)}")
 
@@ -113,8 +117,9 @@ class WipeScenario(Node):
                 self.set_state(STOPPED, reason)             # at once: safety_monitor repeats its alarm until it sees this
             self.arm.stop(reason)
 
-    def begin(self, phase, unless=lambda: False):
-        """Run `phase` in its own thread, so that the callbacks stay free. Every error in it stops the run."""
+    def begin(self, phase, state, detail="", unless=lambda: False):
+        """Publish `state` and run `phase` in its own thread, so that the callbacks stay free. Every error in it stops the run.
+        Both under the lock: whoever comes second sees the new state and cannot begin another phase."""
         def run():
             try:
                 phase()
@@ -125,6 +130,7 @@ class WipeScenario(Node):
         with self.lock:
             if unless():
                 raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)}), look at it and try again")
+            self.set_state(state, detail)
             self.worker = threading.Thread(target=run, daemon=True)
             self.worker.start()
 
@@ -140,30 +146,53 @@ class WipeScenario(Node):
     # ------------------------------------------------------------------------------------------------ callbacks
 
     def on_start(self, _, response):
+        if not self.starting.acquire(blocking=False):
+            response.message = "NOT started: another start is being handled"
+            return response
         try:
-            state, plan = self.state, self.plan
-            if state == STOPPED:
-                raise ArmError(f"stopped ({self.detail}). Remove the cause, then call {RESET_SERVICE}")
-            if state not in (IDLE, DONE, WAIT_CONFIRM, MEASURE):
-                raise ArmError(f"the run is going on ({format_state(state, self.detail)})")
-            self.check_parts(searching=self.camera and state in (IDLE, DONE))
-            if state == MEASURE:
-                with self.lock:
-                    if self.state != MEASURE:
-                        raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)})")
-                    self.set_state(TRANSFER, BY_ITSELF)     # stand_to_measure() waits for this
-                response.success, response.message = True, "the arm moves on"
-                return response
-            if state == WAIT_CONFIRM and plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
-                self.zero_force(contact=True)
-            phase, text = ((self.wipe, "the arm wipes") if state == WAIT_CONFIRM else
-                           (self.search, "the arm searches the window") if self.camera else (self.make_plan, "planning, the arm stands"))
-            self.begin(phase, unless=lambda: self.state != state or self.plan is not plan)
-            response.success, response.message = True, text
+            response.message = self.start()
+            response.success = True
         except ArmError as e:
             response.message = f"NOT started: {e}"
             self.get_logger().error(response.message)
+        finally:
+            self.starting.release()
         return response
+
+    def start(self):
+        """What a start does in the present state; returns the answer for the operator. ArmError = refused, nothing changed."""
+        with self.lock:
+            state, plan, age = self.state, self.plan, time.monotonic() - self.state_since
+        if state == STOPPED:
+            raise ArmError(f"stopped ({self.detail}). Remove the cause, then call {RESET_SERVICE}")
+        if state not in (IDLE, DONE, WAIT_CONFIRM, MEASURE):
+            raise ArmError(f"the run is going on ({format_state(state, self.detail)})")
+        if state in (WAIT_CONFIRM, MEASURE) and age < READ_TIME:
+            raise ArmError(f"{'read the plan' if state == WAIT_CONFIRM else 'look at the arm'} first, a start counts {READ_TIME:.0f} s "
+                           f"after {state} began")
+        changed = lambda: self.state != state or self.plan is not plan
+        self.check_parts(searching=self.camera and state in (IDLE, DONE))
+        if state == MEASURE:
+            with self.lock:
+                if changed():
+                    raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)})")
+                self.set_state(TRANSFER, BY_ITSELF)         # stand_to_measure() waits for this
+            return "the arm moves on"
+        if state == WAIT_CONFIRM:
+            press_depth = self.get_parameter("press_depth").value
+            if press_depth != plan.press_depth:
+                raise ArmError(f"press_depth is now {press_depth}, the plan was made for {plan.press_depth}: call {RESET_SERVICE} and plan "
+                               "again")
+            if plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
+                self.zero_force(contact=True)
+            self.begin(self.wipe, TRANSFER, BY_ITSELF, unless=changed)
+            return "the arm wipes"
+        if self.camera:
+            # TRANSFER for the way back from the surface, see ArmExecutor.back_off: safety_monitor then accepts the force it starts with
+            self.begin(self.search, TRANSFER if self.arm.gap() < NEAR else SEARCHING, BY_ITSELF, unless=changed)
+            return "the arm searches the window"
+        self.begin(self.make_plan, PLANNING, unless=changed)
+        return "planning, the arm stands"
 
     def on_reset(self, _, response):
         """Clears a stop, or drops a plan that the operator does not want. Never moves the arm."""
@@ -203,7 +232,7 @@ class WipeScenario(Node):
                 self.halt(f"{WINDOW_TOPIC} changed during the run")
             elif self.state == WAIT_CONFIRM:                # PLANNING notices it itself
                 self.get_logger().warn(f"{WINDOW_TOPIC} changed: planning again")
-                self.begin(self.make_plan)
+                self.begin(self.make_plan, PLANNING)
 
     def on_log(self, msg):
         if msg.name in ("perception", "window_gate"):
@@ -264,16 +293,9 @@ class WipeScenario(Node):
 
     # ------------------------------------------------------------------------------------------------ the phases
 
-    def leave_surface(self):
-        """If the last run was stopped with the blade on or near the surface: slowly straight back from it. In the state TRANSFER,
-        safety_monitor then accepts that the force starts above the limit that stopped the arm."""
-        if self.arm.gap() < NEAR:
-            self.set_state(TRANSFER)
-            self.arm.back_off()
-
     def search(self):
         """The arm goes through the view poses until window_gate publishes a window that is newer than the last one."""
-        self.leave_surface()
+        self.arm.back_off()                                 # if the last run was stopped with the blade on or near the surface
         self.set_state(SEARCHING)
         self.wait(0.3)                                      # window_gate refuses a search in TRANSFER: it has to hear of the new state
         old = self.window_stamp
@@ -291,6 +313,7 @@ class WipeScenario(Node):
             self.go_straight(q)
             self.set_state(SEARCHING, f"looking from view pose {i} of {len(self.view_poses)}, {BY_ITSELF}")
             if self.wait(VIEW_TIME if i < len(self.view_poses) else LAST_VIEW_TIME, until=found):
+                self.set_state(PLANNING)
                 return self.make_plan()
         self.go_straight(self.home_q)
         raise ArmError("no window found: " + ("; ".join(f"{k} says: {v}" for k, v in self.heard.items()) or "perception says nothing"))
@@ -310,7 +333,6 @@ class WipeScenario(Node):
     def make_plan(self):
         """PLANNING -> WAIT_CONFIRM. The arm stands. Starts again whenever /window changes."""
         while True:
-            self.set_state(PLANNING)
             window = self.window
             try:
                 self.arm.wait_ready(10.0)                   # scene_objects needs a moment to give a new window to MoveIt
@@ -324,7 +346,8 @@ class WipeScenario(Node):
                 if self.window is window:
                     self.plan = plan
                     self.marker_pub.publish(plan_markers(plan))
-                    self.get_logger().info(describe_plan(plan, *self.transfers(plan), len(self.stops_at_corners(plan)) * 2))
+                    self.get_logger().info(describe_plan(plan, *self.transfers(plan), len(self.stops_at_corners(plan)) * 2)
+                                           + (f"\n  FIRST the arm goes straight back from the {window.kind}, up to 5 cm" if self.arm.gap() < NEAR else ""))
                     return self.set_state(WAIT_CONFIRM, format_plan(plan.press_depth, plan.coverage, plan.notes))
 
     def checked_plan(self, window):
@@ -333,6 +356,9 @@ class WipeScenario(Node):
                 raise ArmError(self.detail or f"{WINDOW_TOPIC} changed")
             return self.arm.is_valid(q)
         press_depth, speed, approach = (self.get_parameter(n).value for n in ("press_depth", "wipe_speed", "approach_dist"))
+        if -CLEARANCE < press_depth < 0:                    # neither: no force is needed, but an error of the window makes it touch
+            raise ArmError(f"press_depth {press_depth}: the blade may touch the {window.kind}. Use {-CLEARANCE} or less for a dry run, 0.0 or "
+                           "more for contact")
         plan = plan_wipe(window, is_valid, self.kinematics, press_depth, speed, self.home_q, approach)
         problems = check_plan(plan, self.limits, self.safety)
         if not is_valid(self.home_q):
@@ -371,7 +397,7 @@ class WipeScenario(Node):
                 self.stand_to_measure("BOTTOM " + measure[lane], plan)
                 lane = None
             self.set_state(state, detail)
-        self.leave_surface()
+        self.arm.back_off()                                 # as in search()
         self.set_state(TRANSFER, f"zeroing the force, {BY_ITSELF}")
         force_known = self.zero_force(contact)
         self.arm.run_plan(plan, on_state)
@@ -387,11 +413,15 @@ class WipeScenario(Node):
 
     def stand_to_measure(self, corner, plan):
         """The arm stands in a corner of the surface until the operator calls START_SERVICE: somebody has a hand between the blade
-        and the glass, so nothing here may let the arm move on by itself. ArmError after a stop or a reset."""
+        and the glass, so nothing here may let the arm move on by itself. ArmError after a stop or a reset, if the arm does not
+        stand still, or if nobody knows where it is."""
+        stood = self.arm.current_q()
         distance = f"the middle of the rubber edge should be {1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}"
         self.set_state(MEASURE, f"{corner} corner seen from the robot, {distance}. The arm does NOT move before {START_SERVICE} is "
                                 "called. EVERYBODY TAKES THEIR HANDS AWAY before that call")
         while self.state == MEASURE:
+            if np.abs(self.arm.current_q() - stood).max() > MOVED:
+                raise ArmError("the arm moved while it had to stand still")
             time.sleep(0.02)
         if self.state != TRANSFER:                          # only on_start leads there
             raise ArmError(self.detail)
