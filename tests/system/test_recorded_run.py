@@ -6,7 +6,7 @@ import run_report
 import simlib
 from test_mujoco_arm import client, logged  # noqa: F401  (a fixture)
 from window_washer.run_log import format_plan, load_run
-from window_washer.topics import STATE_TOPIC, format_state
+from window_washer.topics import FORCE_ZERO_SERVICE, STATE_TOPIC, format_state
 from window_washer.window import Window
 
 POC = simlib.SIM.parents[1] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
@@ -16,12 +16,14 @@ AREA = 0.25 * (V_TOP - V_BOTTOM) / 0.8
 
 def test_report_of_a_lane_wiped_by_the_simulated_arm(client, out_dir, tmp_path):  # noqa: F811
     from std_msgs.msg import String
+    from std_srvs.srv import Trigger
     from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, to_msg
     c, (t, q, qd, _) = client, lane(v_top=V_TOP, v_bottom=V_BOTTOM)
     state = c.node.create_publisher(String, STATE_TOPIC, WINDOW_QOS)
     window = to_msg(Window.from_yaml(simlib.WINDOW_SIM))
     window_pub = c.node.create_publisher(type(window), WINDOW_TOPIC, WINDOW_QOS)
     window_pub.publish(window)
+    zero = c.node.create_client(Trigger, FORCE_ZERO_SERVICE)
 
     def say(*text):
         state.publish(String(data=format_state(*text)))
@@ -31,8 +33,13 @@ def test_report_of_a_lane_wiped_by_the_simulated_arm(client, out_dir, tmp_path):
         ["ros2", "run", "window_washer", "contact_monitor"],
         ["ros2", "run", "window_washer", "run_recorder", "--ros-args", "--params-file", str(POC), "-p", f"runs_dir:={tmp_path}"]])
     try:
-        assert c.wait(lambda: c.states and c.estimate and c.action.server_is_ready()
+        assert c.wait(lambda: c.states and c.action.server_is_ready() and zero.service_is_ready()
                       and state.get_subscription_count() and window_pub.get_subscription_count(), 40.0)
+        for _ in range(20):                                    # refused until the monitor has seen enough joint states
+            zero.call_async(Trigger.Request())
+            if c.wait(lambda: c.estimate, 1.0):
+                break
+        assert c.estimate, "contact_monitor was not zeroed"
         say("PLANNING")
         say("WAIT_CONFIRM", format_plan(0.005, AREA))
         say("LANE", 0)
