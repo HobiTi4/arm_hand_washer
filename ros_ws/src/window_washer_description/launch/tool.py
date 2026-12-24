@@ -1,6 +1,6 @@
-"""xarm_ros2 launch arguments that put the printed squeegee tool on the xArm7 flange.
+"""xarm_ros2 launch arguments that put the printed squeegee tool on the xArm7 flange, and a setting of the motion planner.
 
-Shared by the launch files in this directory; values come from config/tool.yaml (generated).
+Shared by the launch files in this directory; the tool's values come from config/tool.yaml (generated).
 """
 import os
 
@@ -8,7 +8,7 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess, Shutdown
 from launch.logging import launch_config
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetParameter
 from uf_ros_lib.moveit_configs_builder import MoveItConfigsBuilder
 
 PATH_ERROR = 0.025      # [rad] any joint of the arm may be this far from where the trajectory has it now
@@ -18,6 +18,13 @@ def _tool():
     share = get_package_share_directory("window_washer_description")
     with open(os.path.join(share, "config", "tool.yaml")) as f:
         return share, yaml.safe_load(f)
+
+
+def planner_setting():
+    """How closely OMPL checks a path for collisions, as a share of the joint space (its default is 0.01). It has to come
+    before the MoveIt include. With the default the tool cut corners of the window recess between two checks, and MoveIt's
+    final check then refused the path."""
+    return SetParameter("ompl.xarm7.longest_valid_segment_fraction", 0.001)
 
 
 def camera_tf_nodes():

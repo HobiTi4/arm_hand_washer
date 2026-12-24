@@ -22,7 +22,7 @@ from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.scene_objects import floor_box, load_params, stand_box, window_boxes
+from window_washer.scene_objects import floor_box, load_kinds, stand_box, window_boxes
 from window_washer.window import quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
@@ -62,11 +62,7 @@ class SceneObjects(Node):
         super().__init__("scene_objects")
         config = os.path.join(get_package_share_directory("window_washer_description"), "config")
         scene_file = self.declare_parameter("scene_file", os.path.join(config, "scene_sim.yaml")).value
-        self.params = {}                            # kind of the /window message -> window_boxes arguments
-        for path in (os.path.join(config, "scene_sim.yaml"), os.path.join(config, "board_scene.yaml"), scene_file):
-            params = load_params(path)
-            self.stand_size = params.pop("stand_size")               # the last file counts: scene_file
-            self.params["board" if params["board"] else "window"] = params
+        self.params, self.stand_size = load_kinds(config, scene_file)      # params: kind of /window -> window_boxes arguments
         self.tool_link = self.declare_parameter("tool_link", "other_geometry_link").value   # xarm_ros2 add_other_geometry
         self.base_link = self.declare_parameter("base_link", "link_base").value
         self.get_scene = self.create_client(GetPlanningScene, "/get_planning_scene")

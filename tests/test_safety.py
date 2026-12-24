@@ -158,6 +158,15 @@ def test_transfers(plan):
     assert problems(t, q) == "not finite"
 
 
+def test_transfer_keeps_the_distance_it_is_asked_for(plan):
+    t, q = legs(plan, 0)[0]
+    tcp, blade, _ = KIN.path(q)
+    gap = -safety.blade_depth(WINDOW, tcp, blade).max()
+    check = lambda clearance: check_transfer(t, q, lane_velocities(t, q), WINDOW, LIMITS, KIN, clearance)
+    assert check(gap - 0.001) == []
+    assert f"not {1000 * (gap + 0.001):.0f} mm off it" in " | ".join(check(gap + 0.001))
+
+
 def test_transfer_is_checked_with_the_velocities_the_controller_gets(plan):
     """The controller plays a cubic through positions and velocities: right points with wrong velocities make it jerk."""
     t, q = legs(plan, 0)[0]

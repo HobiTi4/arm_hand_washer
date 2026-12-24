@@ -151,6 +151,7 @@ def test_clean_run_then_every_fault(arm):
     assert "does not replace the emergency stop" in log and "CANNOT STOP THE ARM: no action server" in log
 
 
+@pytest.mark.timing
 def test_missing_force_data(arm):
     """Loud in the log; a dry run goes on, a lane with contact is stopped."""
     lane = make_lane(-0.255, press_depth=-0.05, v_bottom=0.35)

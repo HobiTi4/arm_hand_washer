@@ -8,6 +8,9 @@
 WINDOW_RAW_TOPIC = "/window_raw"
 NEW_SEARCH_SERVICE = "/window_gate/new_search"          # std_srvs/Trigger: forget the window, accept a new one
 PERCEPTION_RESET_SERVICE = "/perception/reset"          # std_srvs/Trigger: forget the points collected so far
+# std_msgs/String with window_msg.WINDOW_QOS (latched), in words for the operator: what is still missing for a window ("bottom edge
+# of the window not seen yet"), what is wrong with the pictures, or the window found. Pictures of a moving arm do not change it.
+PERCEPTION_STATUS_TOPIC = "/perception/status"
 
 # std_msgs/String, the reason; reliable + volatile, so any publisher (also `ros2 topic pub`) matches. Any node may publish it; the
 # sender repeats it (~10 Hz) while the cause lasts, until the state is STOPPED. Two parts act on it independently, so a dead
@@ -23,10 +26,12 @@ IDLE = "IDLE"                           # nothing planned
 SEARCHING = "SEARCHING"                 # moving between view poses, waiting for /window
 PLANNING = "PLANNING"
 WAIT_CONFIRM = "WAIT_CONFIRM"           # detail: press_depth, coverage and notes of the plan
-TRANSFER = "TRANSFER"                   # collision-free motion off the surface
+TRANSFER = "TRANSFER"                   # collision-free motion off the surface. The arm may stand first, detail: ..., BY_ITSELF
 LANE = "LANE"                           # detail: lane index, from 0
+MEASURE = "MEASURE"                     # dry run with stop_at_corners: the arm stands in a corner of the surface until START_SERVICE
 DONE = "DONE"
 STOPPED = "STOPPED"                     # detail: the reason
+BY_ITSELF = "the arm will move by itself"               # end of a detail while the arm stands within a run
 MOVING_STATES = (SEARCHING, TRANSFER, LANE)             # the arm may move: safety_monitor and run_recorder are active
 
 PLAN_MARKERS_TOPIC = "/wipe/plan_markers"   # visualization_msgs/MarkerArray, latched: the plan, shown by config/wipe.rviz
@@ -42,6 +47,7 @@ TRAJECTORY_ACTION = "/xarm7_traj_controller/follow_joint_trajectory"    # same f
 COLOR_TOPIC = "/camera/camera/color/image_raw"
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"         # 16UC1, mm
 CAMERA_INFO_TOPIC = "/camera/camera/color/camera_info"
+LABEL_TOPIC = "/camera/camera/label/image_raw"  # mono8, sim_camera only: the exact class ids of cv/classes.py ("oracle")
 
 
 def format_state(state, detail=""):

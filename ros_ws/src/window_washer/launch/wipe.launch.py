@@ -41,6 +41,7 @@ SCENES = {"window": ("mjcf/scene_window.xml", "config/window_sim.yaml", "config/
 
 # parameters of poc.yaml that are also launch arguments
 PARAMETERS = {"press_depth": "[m] behind the surface; negative = that far off it, without contact",
+              "stop_at_corners": "true: a dry run stops in each corner of the surface until the next start, to measure the distance",
               **{f"manual_{name}": "for window:=manual, see poc.yaml" for name in
                  ("kind", "distance", "offset_left", "center_height", "width", "height", "yaw_deg", "tilt_deg")}}
 ARGUMENTS = [
@@ -81,7 +82,8 @@ def arm_running():
     would get the same goals."""
     get_logger("wipe").info(f"checking for {DISCOVERY:.0f} s that no other arm runs here ...")
     context = rclpy.Context()
-    rclpy.init(context=context, signal_handler_options=SignalHandlerOptions.NO)
+    # args=[]: otherwise rclpy takes the launch arguments of the command line (window:=manual) for remap rules
+    rclpy.init(args=[], context=context, signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("wipe_launch_check", context=context)
     try:
         end = time.monotonic() + DISCOVERY
@@ -203,9 +205,10 @@ def window_actions(args, node, scene_xml, window_file):
                                    "depth_module.depth_profile": "848x480x15"}])
         segmentation = "onnx"
     else:
-        camera = node("sim_camera", scene_xml=scene_xml)
+        camera = node("sim_camera", required=True, scene_xml=scene_xml)
         segmentation = args["segmentation"] or "oracle"
-    return [camera, node("perception", segmentation=segmentation), node("window_gate")]
+    # required: without them the arm would visit all view poses for nothing (the driver of the real camera reconnects by itself)
+    return [camera, node("perception", required=True, segmentation=segmentation), node("window_gate", required=True)]
 
 
 def check_kind(args, manual_kind, surroundings):
@@ -248,7 +251,7 @@ def setup(context):
             node("contact_monitor", required=True, log_period=10.0),    # [s] or its log hides everything else
             node("safety_monitor", required=True),
             node("run_recorder"),
-            node("wipe_scenario", required=True, window_from="camera" if args["window"] == "camera" else "topic"),
+            node("wipe_scenario", required=True, scene_file=surroundings, window_from="camera" if args["window"] == "camera" else "topic"),
             *rviz_actions(context)]
 
 
