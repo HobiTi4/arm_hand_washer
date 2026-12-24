@@ -143,8 +143,8 @@ def arm_actions(args, scene_xml, params_file, home_q):
     home = {"trajectory": {"joint_names": joints, "points": [{"positions": home_q, "time_from_start": {"sec": 3}}]},
             "path_tolerance": [{"name": j, "position": 10.0} for j in joints]}         # a slow computer must not end this one
     return [include("fake_moveit.launch.py", **rviz), tool.limit_path_error(),
-            # refused until the controller is active
-            ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep -q SUCCEEDED; do sleep 1; done', "go_home",
+            # refused until the controller is active. Accepted once is enough: a later motion replaces this one
+            ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep "Goal accepted"; do sleep 1; done', "go_home",
                                 TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
                                 yaml.safe_dump(home, default_flow_style=True)], output="log")]
 
