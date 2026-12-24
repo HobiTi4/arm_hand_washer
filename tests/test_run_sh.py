@@ -70,3 +70,10 @@ def test_docker_stop_reaches_every_process(run):
         assert args[args.index("--stop-signal") + 1] == "SIGINT" and int(args[args.index("--stop-timeout") + 1]) >= 20
     assert "TINI_KILL_PROCESS_GROUP=1" in in_terminal and "-it" in in_terminal
     assert "TINI_KILL_PROCESS_GROUP=1" not in without           # there it would arrive twice and interrupt what nodes still write
+
+
+def test_a_web_page_is_only_for_this_computer(run):
+    _, args = run("bash", "-c", "true", ARM_WEB_PORT="8080", ARM_CAMERA="1")
+    assert "127.0.0.1:8080:8080" in args and "127.0.0.1:8081:8081" in args
+    _, args = run("bash", "-c", "true")
+    assert not any(":808" in a for a in args)

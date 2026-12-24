@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="uk"><head><meta charset="utf-8"><title>Дошка ChArUco для калібрування</title>
+<style>
+  body { margin: 0; background: #fff; color: #17212b; font: 17px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #setup { padding: 20px 28px; } #card { background: #1d4f91; border-radius: 10px; margin: 14px 0; } input { width: 70%; } button { font: inherit; padding: 10px 22px; border-radius: 6px; border: 0; background: #14683f; color: #fff; cursor: pointer; }
+  #board { display: none; position: fixed; inset: 0; background: #fff; align-items: center; justify-content: center; } #small { color: #c21a1a; font-weight: 600; }
+</style></head><body>
+<div id="setup"><b>1.</b> Прикладіть до екрана банківську картку і посуньте повзунок, щоб синій прямокутник став точно такого ж розміру.
+<div id="card"></div><input type="range" id="size" min="200" max="900" step="1"> <span id="small"></span>
+<p><b>2.</b> <button id="show">Показати дошку на весь екран</button> &nbsp; вийти: Esc</p>
+<p>Екран має стояти нерухомо, без відблисків, яскравість середня. Клітинка буде 31 мм, уся дошка 248 × 186 мм.</p></div>
+<div id="board"><img id="pattern" src="charuco.png" alt="ChArUco"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), CARD = [85.6, 53.98], SQUARE = 31, NX = 8, NY = 6;   // [mm]; as hand_eye.py
+$("size").value = localStorage.getItem("card") || 340;
+function fit() {
+  const perMm = $("size").value / CARD[0]; localStorage.setItem("card", $("size").value);
+  $("card").style.width = CARD[0] * perMm + "px"; $("card").style.height = CARD[1] * perMm + "px";
+  const w = (NX + 0.4) * SQUARE * perMm, h = (NY + 0.2) * SQUARE * perMm;
+  $("small").textContent = w > screen.width || h > screen.height ? "Екран замалий для дошки 248 × 186 мм, потрібен більший або папір." : "";
+  $("pattern").style.width = NX * SQUARE * perMm + "px"; $("pattern").style.height = NY * SQUARE * perMm + "px";
+}
+$("size").oninput = fit; fit();
+$("show").onclick = () => { $("board").style.display = "flex"; document.documentElement.requestFullscreen().catch(() => {}); };
+document.onfullscreenchange = () => { if (!document.fullscreenElement) $("board").style.display = "none"; };
+</script></body></html>

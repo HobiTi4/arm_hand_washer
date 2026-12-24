@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Що бачить камера</title>
+<style>
+  body { margin: 0; background: #eef1f4; color: #17212b; font: 17px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 16px; padding: 16px; max-width: 1700px; margin: auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  #view { position: relative; cursor: crosshair; } #marks { position: absolute; inset: 0; width: 100%; height: 100%; } #marks text { font-size: 11px; paint-order: stroke; stroke: #000; stroke-width: 3px; fill: #fff; }
+  img { width: 100%; display: block; background: #222; min-height: 200px; border-radius: 8px; }
+  section { background: #fff; border: 1px solid #d5dce3; border-radius: 8px; padding: 14px 18px; }
+  h1 { font-size: 22px; margin: 0 0 10px; } h2 { font-size: 17px; margin: 18px 0 4px; }
+  .big { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; } .good { color: #14683f; } .bad { color: #c21a1a; } .soft { color: #5b6875; font-size: 15px; }
+  table { border-collapse: collapse; width: 100%; } td { padding: 4px 0; border-bottom: 1px solid #e6eaee; } td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: 9px 16px; border: 1px solid #1d4f91; background: #1d4f91; color: #fff; border-radius: 6px; cursor: pointer; margin-top: 14px; }
+  .key span { display: inline-block; width: 13px; height: 13px; border-radius: 3px; margin: 0 5px 0 12px; vertical-align: -1px; }
+</style></head><body><main>
+<div><div id="view"><img id="picture" alt="Картинка камери зі знайденою поверхнею"><svg id="marks" viewBox="0 0 640 360"></svg></div>
+<p class="soft"><b>Модель не бачить раму?</b> Покажіть її самі: клацніть 6–8 разів по рамі навколо скла, з різних боків. Камера має стояти нерухомо.</p>
+<div id="found" hidden><h1>Результат пошуку</h1><img id="result" alt="Знайдене вікно"></div>
+<p class="soft key"><span style="background:#ff8c00;margin-left:0"></span>рама вікна<span style="background:#00aaff"></span>скло<span style="background:#3cc83c"></span>дошка<span style="background:#dc00a0"></span>рамка дошки<span style="background:#e6d800"></span>сітка 10 см на знайденій площині: має лежати рівно на поверхні</p></div>
+<section><h1 id="title">Чекаю на камеру…</h1><div id="distance" class="big"></div><div id="hint" class="soft"></div><table id="table"></table>
+<h2>Центр кадру, без моделі</h2><div id="centre" class="soft"></div>
+<button id="record">● Почати запис</button> <button id="clear" hidden>Прибрати точки</button> <button id="save">Зберегти кадр</button><div id="recorded" class="soft"></div><div id="saved" class="soft"></div></section></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), names = {window: "Вікно", board: "Дошка"};
+const deg = (x, a, b) => `${Math.abs(x).toFixed(1)}° ${Math.abs(x) < 0.05 ? "" : x > 0 ? a : b}`;
+let marks = [], shown = null;
+const sendMarks = () => { draw([]); return fetch("/marks", {method: "POST", body: JSON.stringify(marks)}); };
+function draw(known) {
+  $("clear").hidden = !marks.length;
+  $("marks").replaceChildren(...marks.flatMap(([u, v], i) => {
+    const off = known[i] ? known[i][2] : null, NS = "http://www.w3.org/2000/svg", c = document.createElementNS(NS, "circle"), t = document.createElementNS(NS, "text");
+    for (const [k, x] of Object.entries({cx: u, cy: v, r: 4, fill: off === null ? "#999" : Math.abs(off) < 8 ? "#19c219" : "#ff2a2a", stroke: "#000"})) c.setAttribute(k, x);
+    t.setAttribute("x", u + 7); t.setAttribute("y", v + 4); t.textContent = off === null ? "немає глибини" : off.toFixed(0) + " мм";
+    return [c, t];
+  }));
+}
+$("view").onclick = e => { const b = $("picture").getBoundingClientRect(); marks.push([Math.floor((e.clientX - b.left) / b.width * 640), Math.floor((e.clientY - b.top) / b.height * 360)]); sendMarks(); };
+$("clear").onclick = () => { marks = []; sendMarks(); };
+async function poll() {
+  try {
+    const s = await (await fetch("/state")).json(), rows = [];
+    $("record").textContent = s.recording ? "■ Зупинити запис" : "● Почати запис"; $("record").style.background = $("record").style.borderColor = s.recording ? "#c21a1a" : "";
+    $("recorded").textContent = s.record_problem || (s.recording ? `Записую: ${s.count} кадрів. Рухайте камеру повільно.` : s.count ? `Записано ${s.count} кадрів.` : "");
+    if (s.result && s.result !== shown) { shown = s.result; $("found").hidden = false; $("result").src = "/result.jpg?" + s.result; }
+    if (s.problem) { $("title").textContent = "Немає картинки з камери"; $("title").className = "bad"; $("distance").textContent = ""; $("hint").textContent = s.problem; }
+    else {
+      $("picture").src = "/picture.jpg?" + Date.now();
+      if (marks.length && s.marks && s.marks.length === marks.length) draw(s.marks);
+      $("title").className = s.kind ? "good" : "bad";
+      $("title").textContent = s.kind && marks.length ? "Площина скла за вашими точками" : s.kind ? names[s.kind] + (s.size ? "" : ", краї видно не всі") : "Вікна чи дошки не знайдено";
+      $("distance").textContent = s.kind ? `${(100 * s.plane[0]).toFixed(1)} см до площини` : "";
+      $("hint").textContent = s.edges || s.nothing || "";
+      if (marks.length && s.marks && s.kind) {
+        const off = s.marks.map(m => m[2]).filter(x => x !== null).map(Math.abs), worst = Math.max(...off);
+        $("hint").textContent = worst < 4 ? "Точність добра: усі точки лежать на площині до 4 мм." : worst < 10 ? "Точність середня. Для дотику мало, спробуйте ближче." : "Точність погана: точки розходяться на " + worst.toFixed(0) + " мм. Підійдіть на 60–80 см і клацайте по середині профілю.";
+      }
+      if (s.kind) {
+        rows.push(["Повернута відносно камери", deg(s.plane[1], "лівий край ближче", "правий край ближче")], ["Нахилена", deg(s.plane[2], "верх ближче", "низ ближче")]);
+        if (s.size) rows.push(["Ширина × висота", `${(100 * s.size[0]).toFixed(1)} × ${(100 * s.size[1]).toFixed(1)} см`]);
+        rows.push([`Розкид відстані за ${s.count} кадрів`, s.scatter[0] + " мм"], ["Типове відхилення точок", s.flat + " мм"], ["Точок глибини", s.points]);
+      }
+      rows.push(["Глибина є в", s.depth + " % кадру"], ["Рама / скло / дошка", `${s.shares.frame} / ${s.shares.glass} / ${s.shares.board} %`], ["Час на кадр", s.time + " с"]);
+      $("centre").textContent = s.centre ? `Площина за ${(100 * s.centre[0]).toFixed(1)} см. Наведіть на голу стіну, щоб перевірити саму камеру глибини.` : (s.centre_problem || "");
+    }
+    $("table").replaceChildren(...rows.map(r => { const tr = document.createElement("tr"); r.forEach(x => tr.append(Object.assign(document.createElement("td"), {textContent: x}))); return tr; }));
+  } catch (e) { $("title").textContent = "Програма не відповідає"; $("title").className = "bad"; }
+  setTimeout(poll, 400);
+}
+$("record").onclick = () => fetch("/record", {method: "POST", body: "[]"});
+$("save").onclick = async () => { const a = await (await fetch("/save", {method: "POST"})).json(); $("saved").textContent = a.saved ? "Збережено: " + a.saved : a.error; };
+poll();
+</script></body></html>

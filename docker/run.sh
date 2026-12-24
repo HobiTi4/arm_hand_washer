@@ -31,7 +31,14 @@ opts=(--rm --init --stop-signal SIGINT --user "$(id -u):$(id -g)" -e HOME=/tmp -
 # all of them; without a terminal ros2 launch passes it on. Nodes need a few seconds to finish, Docker may kill them after 1 s
 opts+=(--stop-timeout 20)
 [[ -t 0 && -t 1 ]] && opts+=(-it -e TINI_KILL_PROCESS_GROUP=1)
+[[ -z "${ARM_WEB_PORT:-}" ]] || opts+=(-p "127.0.0.1:$ARM_WEB_PORT:$ARM_WEB_PORT")      # arm_move/move.sh ui: for this computer only
 if [[ -n "${DISPLAY:-}" ]]; then opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix); fi
+
+if [[ -n "${ARM_CAMERA:-}" ]]; then                                # the camera for arm_move/move.sh search
+    for d in /dev/video* /dev/media*; do [[ ! -c "$d" ]] || opts+=(--device "$d" --group-add "$(stat -c %g "$d")"); done
+    [[ ! -d /dev/bus/usb ]] || opts+=(--device /dev/bus/usb)
+    opts+=(-p 127.0.0.1:8081:8081)
+fi
 
 if [[ $# -gt 0 && "$1" != *:=* && "$1" != -* ]]; then
     exec docker run "${opts[@]}" "$image" "$@"

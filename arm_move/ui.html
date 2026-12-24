@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Керування рукою</title>
+<style>
+  :root { --bg: #eef1f4; --card: #fff; --ink: #17212b; --soft: #5b6875; --line: #d5dce3; --go: #14683f; --accent: #1d4f91; --stop: #c21a1a; --warn: #8a4b00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 "Segoe UI", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; gap: 16px; align-items: center; padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+  #status { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  #status small { display: block; font-weight: 400; color: var(--soft); }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; padding: 14px 20px; max-width: 1500px; margin: auto; align-items: start; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  h2 { margin: 0 0 10px; font-size: 17px; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: #f7f9fb; color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid #8ab4e8; outline-offset: 1px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #stop { background: var(--stop); border-color: var(--stop); color: #fff; font-size: 24px; font-weight: 700; padding: 12px 44px; }
+  #go { background: var(--go); border-color: var(--go); color: #fff; font-size: 19px; font-weight: 600; padding: 10px 28px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .axis { display: grid; grid-template-columns: 34px 58px 1fr 58px; gap: 8px; align-items: center; margin-bottom: 7px; }
+  .axis button { font-size: 20px; padding: 5px 0; }
+  .axis b { text-align: right; } .axis output { text-align: center; font-variant-numeric: tabular-nums; font-size: 18px; }
+  .hint { color: var(--soft); font-size: 14px; margin: 6px 0 0; }
+  textarea { width: 100%; height: 170px; font: 15px/1.5 Consolas, monospace; padding: 8px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+  input[type=text], input[type=number], select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+  input[type=range] { flex: 1; min-width: 120px; }
+  #plan ol { margin: 0 0 12px; padding-left: 24px; max-height: 210px; overflow: auto; } #plan li.now { font-weight: 700; color: var(--go); }
+  #plan small { color: var(--soft); display: block; }
+  #error { color: var(--stop); font-weight: 600; overflow-wrap: anywhere; } #error:empty { display: none; }
+  .bad { color: var(--stop); } .moving { color: var(--go); } .warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <div id="status">З'єднання…</div>
+  <button id="reset" hidden>Дозволити рух</button>
+  <button id="stop" title="Пробіл або Esc">СТОП</button>
+</header>
+<main>
+  <section id="plan">
+    <h2>Рух</h2>
+    <div id="error" role="alert"></div>
+    <div id="planned"></div>
+    <div class="row"><button id="go" disabled>Рухати</button><button id="drop" disabled>Скасувати</button></div>
+    <label class="row" style="flex-wrap:nowrap"><input type="checkbox" id="once"> Кроки до 10° і до 50 мм одразу, без «Рухати»</label>
+    <div class="row"><span>Швидкість</span><input type="range" id="speed" min="5" max="50" step="5" value="30"><b id="speedText"></b></div>
+    <p class="hint">Кожен рух перевіряється на зіткнення. СТОП також пробілом або Esc. Він не замінює аварійну кнопку.</p>
+  </section>
+  <section>
+    <h2>Суглоби, градуси</h2>
+    <div class="row" id="stepJ"></div>
+    <div id="joints"></div>
+  </section>
+  <section>
+    <h2>Прямо, міліметри</h2>
+    <div class="row" id="stepX"></div>
+    <div id="axes"></div>
+    <p class="hint">Положення фланця. Осі ті самі, що в UFactory Studio: X вперед, Y вліво, Z вгору. Кінець руки не повертається.</p>
+    <h2 style="margin-top:18px">Пози</h2>
+    <div class="row"><select id="poses" style="flex:1"></select><button id="goPose">Їхати</button></div>
+    <div class="row"><input type="text" id="name" placeholder="назва пози" style="flex:1"><button id="save">Запам'ятати цю</button></div>
+  </section>
+  <section>
+    <h2>Траєкторія</h2>
+    <textarea id="lines" spellcheck="false" aria-label="Траєкторія, по команді на рядок"></textarea>
+    <div class="row" style="margin-top:8px"><button id="addPose">+ поточна поза</button><button id="addWait">+ пауза 1 с</button></div>
+    <div class="row"><button id="planLines">Перевірити траєкторію</button><label>разів <input type="number" id="times" min="1" max="50" value="1" style="width:70px"></label></div>
+    <p class="hint">По команді на рядок: <code>j7 +10</code>, <code>j1 =30</code>, <code>z +50</code>, <code>go назва</code>, <code>wait 2</code>, <code>speed 30</code>. Найпростіше: станьте кнопками в потрібну точку й натисніть «+ поточна поза», потім у наступну.</p>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id), token = "%TOKEN%";
+let state = null, busy = false, lost = 0, dropped = null, step = {J: 5, X: 10};
+
+async function post(path, data = {}) {
+  const r = await fetch(path, {method: "POST", headers: {"X-Token": token}, body: JSON.stringify(data)});
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error || r.status);
+  return answer;
+}
+async function act(path, data) {                       // everything except STOP and the state
+  if (busy) return false;
+  busy = true; $("error").textContent = ""; show();
+  try { state = await post(path, data); return true; }
+  catch (e) { $("error").textContent = e.message; return false; }
+  finally { busy = false; show(); }
+}
+async function plan(lines, small = false) {
+  if (await act("/plan", {lines, speed: Number($("speed").value)}) && small && $("once").checked) move();
+}
+function drop() {                                      // forget the plan on the page; the server replaces it with the next one
+  if (!state || !state.plan || state.current !== null) return;
+  dropped = state.plan; state.plan = null; state.steps = []; show();
+}
+const move = () => state && state.plan && act("/move", {plan: state.plan});
+const stop = () => post("/stop").then(s => { state = s; show(); }, e => { $("error").textContent = "СТОП не дійшов, тисніть аварійну кнопку: " + e.message; });
+
+function show() {
+  const s = state, moving = s && s.current !== null, ready = s && !moving && !busy && !s.stopped && !lost && s.joints;
+  const status = $("status");
+  const [kind, text, more] = !s || lost > 3 ? ["bad", "Немає зв'язку з програмою", "Якщо рука рухається, тисніть аварійну кнопку"]
+    : s.stopped ? ["bad", "Зупинено", s.stopped]
+    : s.problem ? ["bad", "Немає даних від руки", s.problem]
+    : moving ? ["moving", "Рухається: " + (s.steps[s.current] || {text: ""}).text, `крок ${s.current + 1} з ${s.steps.length}`]
+    : busy ? ["", "Перевіряю шлях…", ""] : ["", "Стоїть", s.message === "done" ? "рух завершено" : s.message];
+  status.className = kind; status.textContent = text;
+  if (more) status.append(Object.assign(document.createElement("small"), {textContent: more}));
+  $("reset").hidden = !(s && s.stopped && !moving);
+  document.querySelectorAll("[data-move]").forEach(b => b.disabled = !ready);
+  $("go").disabled = $("drop").disabled = !(ready && s.plan);
+  if (!s) return;
+  if (s.joints) { s.joints.forEach((x, i) => $("j" + i).textContent = x.toFixed(1) + "°"); s.flange.forEach((x, i) => $("x" + i).textContent = x.toFixed(0) + " мм"); }
+  const list = document.createElement("ol");
+  s.steps.forEach((x, i) => {
+    const li = Object.assign(document.createElement("li"), {textContent: `${x.text}, ${x.time} с`, className: i === s.current ? "now" : ""});
+    if (x.goal) li.append(Object.assign(document.createElement("small"), {textContent: "до " + x.goal}));
+    list.append(li);
+  });
+  const key = JSON.stringify([s.steps, s.current]);
+  if ($("planned").dataset.key !== key) {
+    $("planned").dataset.key = key;
+    $("planned").replaceChildren(s.steps.length ? list : Object.assign(document.createElement("p"), {className: "hint", textContent: "Натисніть − чи + або перевірте траєкторію. Тут з'явиться план, потім «Рухати»."}));
+  }
+  if ($("poses").dataset.key !== s.poses.join()) {
+    $("poses").dataset.key = s.poses.join();
+    const chosen = $("poses").value;
+    $("poses").replaceChildren(...s.poses.map(p => new Option(p, p)));
+    if (s.poses.includes(chosen)) $("poses").value = chosen;
+  }
+}
+function steps(box, key, values, unit) {
+  values.forEach(v => {
+    const b = Object.assign(document.createElement("button"), {textContent: v + unit});
+    b.onclick = () => { step[key] = v; [...$(box).children].forEach(c => c.classList.toggle("on", c === b)); };
+    b.classList.toggle("on", v === step[key]);
+    $(box).append(b);
+  });
+}
+function axis(box, name, label, id, key) {
+  const row = Object.assign(document.createElement("div"), {className: "axis"});
+  const button = sign => {
+    const b = Object.assign(document.createElement("button"), {textContent: sign === "-" ? "−" : "+", ariaLabel: `${label} ${sign === "-" ? "мінус" : "плюс"}`});
+    b.dataset.move = ""; b.onclick = () => plan([`${name} ${sign}${step[key]}`], step[key] <= (key === "J" ? 10 : 50));
+    return b;
+  };
+  row.append(Object.assign(document.createElement("b"), {textContent: label}), button("-"), Object.assign(document.createElement("output"), {id}), button("+"));
+  $(box).append(row);
+}
+steps("stepJ", "J", [1, 5, 10, 30], "°"); steps("stepX", "X", [5, 10, 50, 100], " мм");
+for (let i = 0; i < 7; i++) axis("joints", "j" + (i + 1), "J" + (i + 1), "j" + i, "J");
+["x", "y", "z"].forEach((n, i) => axis("axes", n, n.toUpperCase(), "x" + i, "X"));
+
+const add = line => { $("lines").value = ($("lines").value.trimEnd() + "\n" + line).trimStart() + "\n"; keep(); };
+const keep = () => localStorage.setItem("trajectory", $("lines").value);
+$("lines").value = localStorage.getItem("trajectory") || ""; $("lines").oninput = keep;
+$("addPose").onclick = () => state && state.joints && add("joints " + state.joints.map(x => x.toFixed(1)).join(" "));
+$("addWait").onclick = () => add("wait 1");
+$("planLines").onclick = () => plan(Array(Math.min(50, Math.max(1, Math.floor(Number($("times").value)) || 1))).fill($("lines").value.split("\n")).flat());
+$("goPose").onclick = () => $("poses").value && plan(["go " + $("poses").value]);
+$("save").onclick = async () => { if (await act("/save", {name: $("name").value.trim()})) $("name").value = ""; };
+["planLines", "goPose", "save"].forEach(id => $(id).dataset.move = "");
+$("speed").oninput = () => { $("speedText").textContent = $("speed").value + " мм/с"; drop(); };
+$("speedText").textContent = $("speed").value + " мм/с";
+$("go").onclick = move; $("drop").onclick = drop;
+$("stop").onclick = stop; $("reset").onclick = () => act("/reset");
+addEventListener("keydown", e => {
+  const typing = /^(TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.type === "text" || e.target.type === "number";
+  if (e.key === "Escape" || (e.key === " " && !typing)) { e.preventDefault(); if (!e.repeat) stop(); }
+}, true);
+addEventListener("keyup", e => { if (e.key === " " && e.target.tagName === "BUTTON") e.preventDefault(); }, true);   // no click by the space bar
+(async function poll() {
+  try {
+    const s = await post("/state");
+    if (!busy) { if (s.plan !== null && s.plan === dropped) { s.plan = null; s.steps = []; } state = s; }
+    lost = 0;
+  } catch (e) { lost++; }
+  show();
+  setTimeout(poll, 200);
+})();
+</script>
+</body>
+</html>
