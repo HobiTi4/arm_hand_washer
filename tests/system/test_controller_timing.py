@@ -47,6 +47,7 @@ def arm(ros, out_dir, tmp_path):
             stop(proc)
 
 
+@pytest.mark.timing
 def test_no_jump_along_the_trajectory(ros, arm):
     from builtin_interfaces.msg import Duration
     from control_msgs.action import FollowJointTrajectory

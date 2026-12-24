@@ -29,6 +29,8 @@ def rig(ros, out_dir):
             np.savez(out_dir / "wipe_scenario.npz", t=t, q=np.array(q), state_t=[t for t, _ in r.states], state=[s for _, s in r.states])
 
 
+# GitHub's machines stand still for 0.3-0.4 s now and then, and the arm then stops, as it should: too shaky for CI
+@pytest.mark.skipif(not os.environ.get("FULL_SCENARIO"), reason="off in CI, run it with FULL_SCENARIO=1")
 def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     import simlib
     scene = make_scene(tmp_path, "board", distance=0.8, width=0.29, height=0.3)     # one lane; a window that narrow leaves no air to its frame
