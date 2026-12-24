@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How wrong may the measured surface be? Plan on a wrong window, wipe the true one, look at the force.
 
-    python3 tolerance_map.py /tmp/tolerance        # ~450 runs in 2 processes of 250 MB: over an hour
+    python3 tolerance_map.py /tmp/tolerance        # ~400 runs in 2 processes of 250 MB: over an hour
 
 Every case is a complete run without ROS: the true scene comes from make_scene, the measured window is the truth plus an
 error (window_error.apply_error), plan_wipe plans on the measured window (collisions checked against the measured
@@ -92,7 +92,7 @@ def cases():
     for kind, stiffness in (("board", STIFFNESS), ("window", 2000), ("window", 8000)):
         yield from (Case(kind, d, normal=e, stiffness=stiffness) for d, e in itertools.product(ends, OFFSETS))
     yield from (Case(k, d, **{axis: a}) for d, k, axis, a in itertools.product((5, 3, 1), both, ("lean", "turn"), TILTS))
-    # with the largest error along the normal that the table allows
+    # with a surface that is 3 mm closer than measured
     yield from (Case(k, 5, normal=3, **{axis: s}) for k, (axis, s) in itertools.product(both, SHIFTS))
     rng = np.random.default_rng(1)       # everything wrong at once: does the rule of the table hold there, too?
     for i in range(48):

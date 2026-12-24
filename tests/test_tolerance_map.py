@@ -7,6 +7,7 @@ import simlib
 import tolerance_map as tm
 from tolerance_map import Case, Result
 from window_washer.scene_objects import load_params, stand_box
+from window_washer.strokes import BLADE_LENGTH, wipe_strokes
 from window_washer.window import Window
 
 SMALL = dict(width=0.29, height=0.30)                       # one short lane
@@ -28,6 +29,24 @@ def test_positive_error_means_the_real_surface_is_closer_to_the_robot_than_measu
 def test_plane_error_is_the_error_at_the_worst_corner(case):
     corners = tm.measured_window(WIN, case).corners()
     assert tm.plane_error(case, WIN.width, WIN.height) == pytest.approx(1e3 * np.abs(plane_distance(WIN, corners)).max(), rel=1e-3)
+
+
+def blade_ends(window, press_depth, labels):
+    """Both ends of the rubber at the given ends of the lanes planned for `window`."""
+    return np.array([w.position + side * BLADE_LENGTH / 2 * window.rotation[:, 0]
+                     for lane in wipe_strokes(window, press_depth=press_depth) for w in lane if w.label in labels for side in (-1, 1)])
+
+
+@pytest.mark.parametrize("normal, lean, turn", [(10, 0, 1), (-2, 0.3, 0), (1, -0.4, 0.7), (-3, 0.6, -0.5)])
+def test_the_ruler_at_both_ends_of_the_rubber_finds_the_largest_error_the_blade_meets(normal, lean, turn):
+    case = Case("window", 5, normal=normal, lean=lean, turn=turn)
+    measured = tm.measured_window(WIN, case)
+    # dry run 50 mm off, the arm stops at both ends of the first and the last lane: 4 corners, 2 readings each
+    gaps = 1e3 * plane_distance(WIN, blade_ends(measured, -0.05, ("approach", "retract")))
+    eight = np.abs(np.r_[gaps[:4], gaps[-4:]] - 50).max()
+    met = np.abs(1e3 * plane_distance(WIN, blade_ends(measured, 0.005, ("press_start", "press_end"))) + 5).max()
+    assert eight == pytest.approx(met, abs=0.05)
+    assert 0.95 * tm.plane_error(case, WIN.width, WIN.height) < eight <= tm.plane_error(case, WIN.width, WIN.height) + 0.05
 
 
 @pytest.mark.parametrize("kind", ["window", "board"])
