@@ -23,6 +23,7 @@ setup(
         "window_source = window_washer.window_source:main",
         "contact_monitor = window_washer.contact_monitor:main",
         "scene_objects = window_washer.scene_objects_node:main",
+        "run_recorder = window_washer.run_recorder:main",
         "mujoco_arm = window_washer.mujoco_arm:main",
     ]},
 )
