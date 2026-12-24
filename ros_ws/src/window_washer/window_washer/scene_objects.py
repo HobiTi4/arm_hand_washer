@@ -18,6 +18,9 @@ PRESS_LIMIT = 0.010
 WALL_MARGIN = 2.0
 WALL_THICKNESS = 0.10
 FLOOR_SIZE = 4.0
+# The stand of MoveIt is this much larger than the real one, on the sides and on top [m]: the lanes end where the wrist
+# meets it, and nobody measures bolts, cables and the mounting plate.
+STAND_MARGIN = 0.015
 
 
 @dataclass(frozen=True)
@@ -81,9 +84,11 @@ def window_boxes(window, frame_width, frame_depth, frame_lip, sill_depth, sill_t
 
 
 def stand_box(size, frame_id="link_base"):
-    """The stand the arm sits on: a box of `size` (x, y, z) centred under the frame_id origin, its top face there."""
+    """The stand the arm sits on, a box of `size` (x, y, z) centred under the frame_id origin with its top face there,
+    enlarged by STAND_MARGIN on the sides and on top."""
     size = np.asarray(size, float)
-    return Box("stand", size, np.array([0.0, 0.0, -size[2] / 2]), np.eye(3), frame_id)
+    return Box("stand", size + STAND_MARGIN * np.array([2, 2, 1]), np.array([0.0, 0.0, (STAND_MARGIN - size[2]) / 2]),
+               np.eye(3), frame_id)
 
 
 def floor_box(stand_size, frame_id="link_base"):

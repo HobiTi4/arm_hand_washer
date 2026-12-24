@@ -91,7 +91,8 @@ class SceneObjects(Node):
         wanted = {o.id for o in self.window_objects}
         old = [removal(i) for i in sorted(present) if i.startswith("window_") and i not in wanted] if wanted else []
         stand = present.get("stand")
-        same_stand = stand and stand.primitives and np.array_equal(stand.primitives[0].dimensions, self.stand_size)
+        size = stand_box(self.stand_size).size
+        same_stand = stand and stand.primitives and np.array_equal(stand.primitives[0].dimensions, size)
         if same_stand and self.confirmed is self.window_objects and not old:
             return
         acm = scene.allowed_collision_matrix
