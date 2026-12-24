@@ -266,12 +266,11 @@ def _interpolate(q, x):
 
 def _choose(lanes, q_ref):
     """[(lane, candidate)] of the reachable lanes with the smallest total cost (dynamic programming over the lanes):
-    60 rad per 2 cm that are left out + cost of the candidates + 3 x joint motion between them, because MoveIt plans short
-    transfers more reliably."""
+    20 rad per 2 cm that are left out + cost of the candidates + joint motion between them."""
     paths = [(0.0, [], np.asarray(q_ref, float))]            # (cost, chosen so far, where the arm is)
     for lane in lanes:
         if lane.candidates:
-            paths = [min(((cost + 3000 * (len(lane.nodes) - len(c.q)) * lane.step + c.cost + 3 * np.abs(c.q_approach - q).max(),
+            paths = [min(((cost + 1000 * (len(lane.nodes) - len(c.q)) * lane.step + c.cost + np.abs(c.q_approach - q).max(),
                            [*chosen, (lane, c)], c.q_retract) for cost, chosen, q in paths), key=lambda x: x[0])
                      for c in lane.candidates]
     return min(paths, key=lambda x: x[0])[1]
