@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import simlib
 import yaml
-from example_lanes import PRESS_STARTS, VIAS, WINDOW, make_lane, make_plan, make_transfer
+from example_lanes import DRY_STARTS, PRESS_STARTS, VIAS, WINDOW, make_lane, make_plan, make_transfer
 from window_washer import safety, topics
-from window_washer.safety import Limits, SafetyModel, Watchdog, check_plan, check_transfer, check_window
+from window_washer.safety import Limits, SafetyModel, Watchdog, check_plan, check_transfer, check_window, lane_velocities
 from window_washer.topics import LANE, TRANSFER, format_state
 from window_washer.window import matrix_from_quat_xyzw
 
@@ -51,7 +51,7 @@ def test_implausible_window(window, reason, plan):
 # ------------------------------------------------------------------------------------------------------ check_plan
 @pytest.mark.parametrize("press_depth", [0.005, 0.0, -0.05])
 def test_good_plans_pass(press_depth):
-    assert check_plan(make_plan(press_depth), LIMITS, KIN) == []
+    assert check_plan(make_plan(press_depth, retract_speed=0.03), LIMITS, KIN) == []                  # only the way in is slow
 
 
 def edit(lane, **changes):
@@ -78,6 +78,10 @@ def swap_time(t):
     t[100], t[101] = t[101], t[100]
 
 
+def same_time(t):
+    t[101] = t[100]
+
+
 @pytest.mark.parametrize("fault, reason", [
     (lambda ln: edit(ln, q=lambda q: q + 2 * np.pi * np.eye(7)[6]), "joint7 at 8."),              # same TCP, one turn off
     (lambda ln: keep(ln, np.r_[:150, 180:len(ln.t)]), "jumps by"),
@@ -86,8 +90,9 @@ def swap_time(t):
     (lambda ln: make_lane(ln.u, approach_speed=0.03), "towards the surface at 0.03"),
     (lambda ln: make_lane(ln.u, press_depth=0.0065), "blade 6.5 mm behind the surface"),
     (lambda ln: edit(ln, q=nan_at((40, 2))), "not finite"), (lambda ln: edit(ln, t=nan_at(-1)), "not finite"),
-    (lambda ln: edit(ln, t=swap_time), "time does not increase"), (lambda ln: edit(ln, t=lambda t: t + 1), "time does not increase"),
-    (lambda ln: edit(ln, q=lambda q: q[:-1]), "are not (n,) and (n, 7)"), (lambda ln: keep(ln, slice(0, 1)), "are not (n,) and (n, 7)"),
+    (lambda ln: edit(ln, t=swap_time), "time does not increase"), (lambda ln: edit(ln, t=same_time), "time does not increase"),
+    (lambda ln: edit(ln, t=lambda t: t + 1), "time does not increase"),
+    (lambda ln: edit(ln, q=lambda q: q[:-1]), "are not (n,), (n, 7) and (n, 7)"), (lambda ln: keep(ln, slice(0, 1)), "are not (n,), (n, 7) and (n, 7)"),
     (lambda ln: keep(ln, slice(12, None)), "the start is not 10 mm off"),
     (lambda ln: edit(ln, wiping=lambda w: ~w), "wiping is not one stretch"),
     (lambda ln: edit(ln, wiping=lambda w: w[1:]), "wiping is not one bool per sample"),
@@ -98,6 +103,11 @@ def test_every_fault_of_a_lane_is_found(plan, fault, reason):
     problems = check_plan(bad, LIMITS, KIN)
     assert any(p.startswith("lane 1: ") and reason in p for p in problems), problems
     assert all(p.startswith("lane 1: ") for p in problems)
+
+
+def test_lane_starts_and_ends_at_rest():
+    t = np.arange(4.0)
+    assert np.allclose(lane_velocities(t, 0.1 * t[:, None] * np.ones(7))[:, 0], [0, 0.1, 0.1, 0])
 
 
 def test_faults_of_the_whole_plan(plan):
@@ -113,14 +123,14 @@ def test_faults_of_the_whole_plan(plan):
 
 
 def test_path_between_the_samples_is_checked(plan, monkeypatch):
-    """6 cm between samples: every sample is right, but the joints interpolated between them go 3 mm deeper."""
+    """About 12 cm between samples: every sample is right, but the cubic between them goes 2.4 mm deeper."""
     monkeypatch.setattr(safety, "MAX_JOINT_STEP", 1.0)
     lane = plan.lanes[1]
     on = np.flatnonzero(lane.wiping)
-    coarse = keep(lane, np.r_[:on[0] + 1, on[0] + 16:on[-1]:16, on[-1]:len(lane.t)])
+    coarse = keep(lane, np.r_[:on[0] + 1, on[0] + 30:on[-1]:30, on[-1]:len(lane.t)])
     tcp, blade, _ = KIN.path(coarse.q)
     assert safety.blade_depth(WINDOW, tcp, blade).max() < 0.0051
-    assert "blade 7.9 mm behind the surface" in " ".join(check_plan(replace(plan, lanes=(coarse,)), LIMITS, KIN))
+    assert "blade 7.4 mm behind the surface" in " ".join(check_plan(replace(plan, lanes=(coarse,)), LIMITS, KIN))
 
 
 # -------------------------------------------------------------------------------------------------- check_transfer
@@ -134,9 +144,9 @@ def legs(plan, i):
 def test_transfers(plan):
     for i in (0, 1):
         for t, q in legs(plan, i):
-            assert check_transfer(t, q, WINDOW, LIMITS, KIN) == []
+            assert check_transfer(t, q, lane_velocities(t, q), WINDOW, LIMITS, KIN) == []
     t, q = legs(plan, 0)[0]
-    problems = lambda t, q: " | ".join(check_transfer(t, q, WINDOW, LIMITS, KIN))
+    problems = lambda t, q: " | ".join(check_transfer(t, q, lane_velocities(t, q), WINDOW, LIMITS, KIN))
     assert "is faster than 0.05 m/s" in problems(t / 1.3, q)
     turn = np.repeat(q[:1], 11, axis=0)
     turn[:, 6] += np.linspace(0, 1, 11)                                      # the blade turns about the flange axis ...
@@ -148,21 +158,58 @@ def test_transfers(plan):
     assert problems(t, q) == "not finite"
 
 
+def test_transfer_is_checked_with_the_velocities_the_controller_gets(plan):
+    """The controller plays a cubic through positions and velocities: right points with wrong velocities make it jerk."""
+    t, q = legs(plan, 0)[0]
+    i = np.r_[0:len(t) - 1:5, len(t) - 1]                                    # a point about every 0.6 s, as from MoveIt
+    t, q = t[i], q[i]
+    qd = lane_velocities(t, q)
+    assert check_transfer(t, q, qd, WINDOW, LIMITS, KIN) == []
+    for wrong in (5 * qd, 2 * qd, -qd):
+        assert "is faster than 0.05 m/s" in " ".join(check_transfer(t, q, wrong, WINDOW, LIMITS, KIN))
+    assert "joint1 at 0.60 rad/s" in check_transfer(t, q, qd + 0.6 * (t == t[9])[:, None] * np.eye(7)[0] - qd * (t == t[9])[:, None],
+                                                    WINDOW, LIMITS, KIN)[0]
+    assert "are not (n,), (n, 7) and (n, 7)" in check_transfer(t, q, qd[:-1], WINDOW, LIMITS, KIN)[0]
+    qd[4, 4] = np.nan
+    assert check_transfer(t, q, qd, WINDOW, LIMITS, KIN) == ["not finite"]
+
+
+def test_transfer_is_checked_between_its_points(plan):
+    """All points are right here, what the controller does between them is not."""
+    lane = plan.lanes[0]
+    q0, q1 = lane.q[0], lane.q[3]                                            # 2 cm off the surface, and a little closer
+    inwards = 0.03 * (q1 - q0) / np.linalg.norm(KIN.fk(q1)[0] - KIN.fk(q0)[0])               # the TCP at 30 mm/s
+    still, qd = np.array([q0, q0, q0]), np.array([0 * inwards, inwards, 0 * inwards])
+    assert check_transfer([0, 5, 10], still, 0 * qd, WINDOW, LIMITS, KIN) == []
+    assert "the blade is" in " ".join(check_transfer([0, 5, 10], still, qd, WINDOW, LIMITS, KIN))
+    turn = np.array([q0, q0 + 0.19 * np.eye(7)[6]])                          # 0.38 rad/s on average, 0.57 in the middle
+    assert "joint7 at 0.57 rad/s" in " ".join(check_transfer([0, 0.5], turn, 0 * turn, WINDOW, LIMITS, KIN))
+
+
+def test_transfer_with_a_link_in_the_glass_is_refused():
+    """link6 is 13 mm behind the glass here, its joint centre 6 cm in front."""
+    q = np.tile([-3.0263, -1.6988, 0.7682, 2.7482, 0.0872, 1.6782, -0.0434], (2, 1))
+    assert ("glass", "link6") in simlib.contacts(*simlib.load_scene(self_collisions=True), q[0])
+    assert "the arm or the tool holder" in " ".join(check_transfer([0, 1], q, 0 * q, WINDOW, LIMITS, KIN))
+
+
 # -------------------------------------------------------------------------------------------------------- Watchdog
 class Run:
-    """Feeds a Watchdog like the node does, on a simulated clock."""
+    """Feeds a Watchdog like the node does, on a simulated clock: a confirmed run with this press depth."""
 
-    def __init__(self, state="LANE: 0", window=WINDOW, rate=100.0):
+    def __init__(self, state="LANE: 0", press_depth=0.005, rate=100.0):
         self.dog, self.now, self.dt, self.next_tick = Watchdog(LIMITS, KIN), 100.0, 1 / rate, 0.0
-        self.dog.on_window(window)
-        self.dog.on_state("WAIT_CONFIRM: press_depth=-0.0500")                # tests with contact say so
+        self.dog.on_window(WINDOW)
+        self.dog.on_state(f"WAIT_CONFIRM: press_depth={press_depth:.4f} coverage=0.900 notes=")
+        self.dog.on_force(self.now, 0.0)
         self.dog.on_state(state)
 
     @property
     def alarm(self):
         return self.dog.alarm
 
-    def step(self, q=None, force=None, qd=None, stamp=None):
+    def step(self, q=None, force=0.0, qd=None, stamp=None):
+        """One period: q, force = None if the message does not come."""
         self.now += self.dt
         if q is not None:
             self.dog.on_joints(self.now, self.now if stamp is None else stamp, q, qd)
@@ -243,7 +290,7 @@ def test_alarm_stays_until_the_run_has_stopped():
         assert run.alarm == "first"
     run.dog.on_state("STOPPED: first")
     assert run.alarm is None
-    run.dog.on_state("TRANSFER")                                             # a new run starts clean, and is watched again
+    run.dog.on_state("LANE: 0")                                              # a new run starts clean, and is watched again
     assert run.alarm is None and run.dog.force == 0.0
     for _ in range(60):
         run.step(off_glass(), 100.0)
@@ -255,7 +302,7 @@ def test_no_force_data_stops_a_lane_with_contact_only():
         run = Run(confirm)
         run.dog.on_state(state)
         for i in range(300):
-            run.step(off_glass(), 0.0 if run.now < 100 + seconds_of_force else bad)
+            run.step(np.array(DRY_STARTS[-0.255]), 0.0 if run.now < 100 + seconds_of_force else bad)
         return run.alarm
 
     contact, dry = "WAIT_CONFIRM: press_depth=0.0050 coverage=0.950 notes=", "WAIT_CONFIRM: press_depth=-0.0500 coverage=0.873 notes="
@@ -345,22 +392,76 @@ def test_a_step_of_the_clock_changes_nothing(plan, clock):
     assert seen[clock] <= seen["right"] + 0.021 and seen["right"] < 0.1
 
 
-def test_late_joint_states_are_no_overspeed(plan):
-    """On a busy computer the messages arrive up to 40 ms late, some in bursts; their stamps are right."""
+@pytest.mark.parametrize("set_clock", [False, True], ids=["steady clock", "clock set all the time"])
+def test_late_joint_states_are_no_overspeed(plan, set_clock):
+    """On a busy computer the messages arrive up to 40 ms late, now and then 0.13 or 0.2 s, and those that waited behind
+    them in a burst; the queue holds 10, older ones are lost. Their stamps are right."""
     lane, rng = plan.lanes[0], np.random.default_rng(0)
-    dog, now = Watchdog(LIMITS, KIN), 0.0
-    dog.on_window(WINDOW)
-    dog.on_state("TRANSFER")
-    for s in np.arange(0, lane.t[-1], 0.01):
-        now = max(now, 100 + s + rng.choice([0.0, 0.002, 0.04], p=[0.6, 0.3, 0.1]))
-        dog.on_joints(now, 100 + s, np.array([np.interp(s, lane.t, x) for x in lane.q.T]))
+    dog = Run().dog
+    now = 0.0
+    for k, sent in enumerate(np.arange(0, lane.t[-1], 0.01)):
+        late = [0.13, 0.2][k // 100 % 2] if k % 100 == 50 else rng.choice([0.0, 0.002, 0.04], p=[0.6, 0.3, 0.1])
+        if sent < now - 100 - 0.1:
+            continue                                                         # lost
+        now = max(now, 100 + sent + late)
+        # the clock of the stamps as on a WSL machine, but every 0.7 s instead of every 30: back by 0.45 s, forward by 3.2 s
+        clock = 2.75 * (sent // 0.7) - 0.45 * (sent % 0.7 > 0.6) if set_clock else 0.0
+        dog.on_joints(now, 100 + sent + clock, np.array([np.interp(sent, lane.t, x) for x in lane.q.T]))
         assert dog.alarm is None
 
 
-def test_depth_alarm():
-    lane = make_lane(-0.255, press_depth=0.012)
-    alarm = Run().follow(lane.t, lane.q)
+def test_elbow_that_swings_while_the_tcp_stands_still(plan):
+    """Motion within the null space of the TCP: 0.8 rad/s in a joint, but the TCP far below its limit."""
+    m, d = simlib.load_scene()
+    q, path = np.array(PARAMS["home_q"]), []
+    for _ in range(60):
+        path.append(q)
+        J = np.zeros((6, m.nv))
+        d.qpos[:7] = q
+        simlib.mujoco.mj_forward(m, d)
+        simlib.mujoco.mj_jacSite(m, d, J[:3], J[3:], m.site("tool_tcp").id)
+        swing = np.linalg.svd(J[:, :7])[2][-1]
+        q = q + 0.008 * swing / np.abs(swing).max() * np.sign(swing[np.abs(swing).argmax()])
+    path = np.array(path)
+    assert np.linalg.norm(np.diff(KIN.path(path)[0], axis=0), axis=1).max() / 0.01 < 0.02
+    t = 0.01 * np.arange(60)
+    assert "rad/s, limit 0.5 rad/s" in Run("TRANSFER").follow(t, path)
+    assert Run("TRANSFER").follow(t / 0.5, path) is None                     # half as fast: allowed
+
+
+def test_depth_alarm(plan):
+    deep = make_lane(-0.255, press_depth=0.012)
+    alarm = Run("LANE: 0", 0.006).follow(deep.t, deep.q)
     assert "blade 9." in alarm and "limit 9.0 mm" in alarm
+    assert "limit 9.0 mm" in Run("LANE: 0", 0.05).follow(deep.t, deep.q)                 # never beyond max_press_depth
+    assert Run().follow(plan.lanes[0].t, plan.lanes[0].q) is None
+
+
+def test_dry_run_that_comes_closer_than_confirmed(plan):
+    dry, pressed = make_lane(-0.255, press_depth=-0.05, v_bottom=0.2), plan.lanes[0]
+    assert Run("LANE: 0", -0.05).follow(dry.t, dry.q) is None
+    assert "limit -47.0 mm" in Run("LANE: 0", -0.05).follow(pressed.t, pressed.q)
+    assert "limit -57.0 mm" in Run("LANE: 0", -0.06).follow(dry.t, dry.q)
+
+
+def test_transfer_that_touches_the_surface(plan):
+    lane = plan.lanes[0]
+    for depth in (-0.05, 0.005):
+        run = Run("TRANSFER", depth)
+        assert "blade 0." in run.follow(lane.t, lane.q) and "limit 0.0 mm" in run.alarm
+
+
+def test_arm_can_back_off_after_a_stop_on_the_surface(plan):
+    """The blade is left 5 mm deep with 45 N on it: the next transfer may go out, but neither deeper nor press harder."""
+    lane = plan.lanes[0]
+    off = lane.t >= lane.t[lane.wiping][-1]
+    t, q = lane.t[off] - lane.t[off][0], lane.q[off]
+    rng, force = np.random.default_rng(0), lambda s: 45 * max(1 - 1.5 * s / t[-1], 0) + rng.normal(0, 4)
+    assert Run("TRANSFER").follow(t, q, force) is None
+    assert "contact force" in Run("TRANSFER").follow(t, q, lambda s: 45 + 40 * s)
+    assert "contact force" in Run("LANE: 0").follow(t, q, force)             # in a lane the limit is the limit
+    half = len(t) // 2                                                       # 1 cm out, then in again
+    assert "behind the surface" in Run("TRANSFER").follow(t[:2 * half], np.vstack([q[:half], q[:half][::-1]]))
 
 
 def test_window_alarm():
@@ -402,7 +503,9 @@ def test_watched_exactly_while_the_arm_may_move():
         assert alarm_in(state)
 
 
-def test_limits_must_be_positive_numbers():
-    for value in (0.0, -1.0, float("nan")):
-        with pytest.raises(ValueError, match="max_tcp_speed"):
-            replace(LIMITS, max_tcp_speed=value)
+def test_limits_must_be_plausible():
+    for name, in_mm in (("max_press_depth", 6.0), ("max_tcp_speed", 50.0), ("max_approach_speed", 20.0), ("max_joint_speed", 30.0),
+                        ("max_contact_force", 35000.0), ("max_window_jump", 10.0)):
+        for value in (0.0, -1.0, float("nan"), in_mm):
+            with pytest.raises(ValueError, match=f"{name} must be > 0 and at most"):
+                replace(LIMITS, **{name: value})

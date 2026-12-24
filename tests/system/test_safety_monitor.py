@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from example_lanes import WINDOW, make_lane
 from helpers import start, stop
-from test_safety import KIN, LIMITS
+from test_safety import KIN
 from window_washer.contact_force import JOINTS
 from window_washer.safety import DEPTH_MARGIN, blade_depth
 from window_washer.topics import JOINT_STATES_TOPIC, STATE_TOPIC, STOP_TOPIC, WRENCH_TOPIC
@@ -42,7 +42,7 @@ def arm(ros):
                        and self.states.get_subscription_count() and self.node.count_publishers(STOP_TOPIC)):
                 assert time.monotonic() < end and self.proc.poll() is None, "safety_monitor did not start"
                 self.spin(0.05)
-            self.confirm(-0.05)
+            self.confirm(0.005)
 
         def spin(self, seconds):
             end = time.monotonic() + seconds
@@ -65,9 +65,14 @@ def arm(ros):
             t0 = time.monotonic()
             for k in range(int(seconds * rate)):
                 self.spin(max(t0 + k / rate - time.monotonic(), 0))
-                s = begin + speed * (time.monotonic() - t0)
+                # position and time stamp of the same moment, also if this process is held up right here
+                while True:
+                    before, stamp, now = time.monotonic(), self.node.get_clock().now(), time.monotonic()
+                    if now - before < 0.002:
+                        break
+                s = begin + speed * (now - t0)
                 msg = JointState(name=JOINTS, position=[float(np.interp(s, lane.t, x)) for x in lane.q.T])
-                msg.header.stamp = (self.node.get_clock().now() + Duration(seconds=clock(s))).to_msg()
+                msg.header.stamp = (stamp + Duration(seconds=clock(s))).to_msg()
                 self.joints.publish(msg)
                 if force is not None:
                     wrench = WrenchStamped()
@@ -94,6 +99,7 @@ def test_clean_run_then_every_fault(arm):
     def fault(cause, act, lane=lane, begin=mid):
         """A new run with 0.5 s of clean motion, then act() -> time of the fault. Returns how long the stop took."""
         arm.stops.clear()
+        arm.follow(lane, 0.1, begin=begin)                     # forces arrive before the lane begins
         arm.state("LANE: 0")
         arm.follow(lane, 0.5, begin=begin, force=20.0)
         assert arm.stops == [], f"alarm before the fault '{cause}'"
@@ -109,6 +115,7 @@ def test_clean_run_then_every_fault(arm):
         assert len(arm.stops) == n
         return arm.stops[0][0] - t0
 
+    arm.follow(lane, 0.1)
     arm.state("LANE: 0")
     # the clock of the time stamps is set twice: by +3.2 s, then by -0.5 s
     arm.follow(lane, float(lane.t[-1]), force=20.0, clock=lambda s: 3.2 * (s > 5) - 0.5 * (s > 9))
@@ -131,7 +138,7 @@ def test_clean_run_then_every_fault(arm):
 
     deep = make_lane(-0.255, press_depth=0.012, v_bottom=0.2)
     tcp, blade, _ = KIN.path(deep.q)
-    too_deep = deep.t[np.argmax(blade_depth(WINDOW, tcp, blade) > LIMITS.max_press_depth + DEPTH_MARGIN)]
+    too_deep = deep.t[np.argmax(blade_depth(WINDOW, tcp, blade) > 0.005 + DEPTH_MARGIN)]         # confirmed: 5 mm
     took = {"contact force": lambda: arm.follow(lane, 1.0, begin=mid + 0.5, force=60.0, until_stop=True),
             "TCP at": lambda: arm.follow(lane, 1.0, begin=mid + 0.5, speed=2.0, until_stop=True),
             "no new joint states": silence, "/window changed": new_window}
@@ -146,7 +153,8 @@ def test_clean_run_then_every_fault(arm):
 
 def test_missing_force_data(arm):
     """Loud in the log; a dry run goes on, a lane with contact is stopped."""
-    lane = make_lane(-0.255, v_bottom=0.45)
+    lane = make_lane(-0.255, press_depth=-0.05, v_bottom=0.35)
+    arm.confirm(-0.05)
     arm.state("LANE: 0")
     arm.follow(lane, 6.0, speed=0.5, force=None)
     assert arm.stops == []
