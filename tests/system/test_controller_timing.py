@@ -48,6 +48,7 @@ def arm(ros, out_dir, tmp_path):
 def test_no_jump_along_the_trajectory(ros, arm):
     from builtin_interfaces.msg import Duration
     from control_msgs.action import FollowJointTrajectory
+    from control_msgs.msg import JointTrajectoryControllerState
     from rclpy.action import ActionClient
     from sensor_msgs.msg import JointState
     from trajectory_msgs.msg import JointTrajectoryPoint
@@ -64,6 +65,8 @@ def test_no_jump_along_the_trajectory(ros, arm):
 
     node.create_subscription(JointState, JOINT_STATES_TOPIC, on_joints, 100)
     client = ActionClient(node, FollowJointTrajectory, TRAJECTORY_ACTION)
+    active = []             # the controller sends its state only when it is active; a goal it gets while it is starting is lost
+    node.create_subscription(JointTrajectoryControllerState, TRAJECTORY_ACTION.rsplit("/", 1)[0] + "/controller_state", active.append, 1)
 
     def turn(seconds, events, guarded=False):
         """Turns joint 7 at SPEED for `seconds`; events: time in the motion -> function. Returns (error code of the result,
@@ -74,19 +77,16 @@ def test_no_jump_along_the_trajectory(ros, arm):
         goal = FollowJointTrajectory.Goal(**(goal_tolerances(np.array([0, seconds]), path, max_lag) if guarded else {}))
         goal.trajectory.joint_names = JOINTS
         goal.trajectory.points = [JointTrajectoryPoint(positions=path[1].tolist(), time_from_start=Duration(sec=seconds))]
-        for _ in range(20):                                 # refused until the controller is active
-            sent = client.send_goal_async(goal)
-            ros.spin_until_future_complete(node, sent, timeout_sec=5.0)
-            if sent.result().accepted:
-                break
-            time.sleep(0.5)
+        sent = client.send_goal_async(goal)
+        ros.spin_until_future_complete(node, sent, timeout_sec=5.0)
+        assert sent.result().accepted
         result, t0, events = sent.result().get_result_async(), time.monotonic(), dict(events)
         while not result.done() and time.monotonic() - t0 < seconds + 10:
             if events and time.monotonic() - t0 > min(events):
                 events.pop(min(events))()
             ros.spin_once(node, timeout_sec=0.02)
         took = time.monotonic() - t0
-        assert result.done() and not events
+        assert result.done() and not events, f"result {result.result()} after {took:.2f} s"
         while time.monotonic() - t0 < took + 0.5:           # the result may come before the joint states of the last jump
             ros.spin_once(node, timeout_sec=0.02)
         return result.result().result.error_code, took, np.array([row for row in track if row[0] >= t0]).T
@@ -99,7 +99,7 @@ def test_no_jump_along_the_trajectory(ros, arm):
 
     try:
         end = time.monotonic() + 60.0
-        while not (track and client.server_is_ready()):
+        while not (track and active and client.server_is_ready()):
             assert time.monotonic() < end, "fake hardware did not start"
             ros.spin_once(node, timeout_sec=0.1)
 
