@@ -19,6 +19,7 @@ from window_washer.window import Window
 from window_washer.window_error import apply_error
 from window_washer.wipe_plan import LanePath, WipePlan
 
+pytestmark = pytest.mark.timing      # 0.3 s without joint states end a motion, also when the computer of the test stands still
 POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 WINDOW = Window.from_yaml(simlib.WINDOW_SIM)
 # start configurations of the test lanes, found by random search (make_lane without `near`)
@@ -92,10 +93,6 @@ def rig(tmp_path_factory):
     pytest.importorskip("window_washer_msgs.msg")
     from window_washer import executor
 
-    # CI machines stand still for more than 0.3 s now and then, and the executor is right to stop then. That it does so is
-    # checked in ros_ws/src/window_washer/test/test_executor.py; here it would only end the test.
-    patience = pytest.MonkeyPatch()
-    patience.setattr(executor, "STALE_AFTER", 3.0)
     log = open(tmp_path_factory.mktemp("executor") / "nodes.log", "w")
     out = dict(stdout=log, stderr=subprocess.STDOUT)
     procs = [start(["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"], **out),
@@ -103,7 +100,6 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
     node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC),
-                                                         "-p", "max_lag:=3.0",            # for the same reason
                                                          "-p", "max_arm_speed:=0.5"])     # shorter transfers, quicker test
     arm, recorder = executor.ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
@@ -119,7 +115,6 @@ def rig(tmp_path_factory):
             stop(p)
         rclpy.try_shutdown()
         spinner.join(5)
-        patience.undo()
         log.close()
 
 

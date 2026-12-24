@@ -28,6 +28,7 @@ from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 from window_washer.window import Window
 from window_washer.wipe_plan import LanePath, WipePlan
 
+pytestmark = pytest.mark.timing      # 0.3 s without joint states end a lane, also when the computer of the test stands still
 POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
 LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
 
@@ -43,7 +44,7 @@ class FakeController:
         self.pub = node.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
         self.state_pub = node.create_publisher(JointTrajectoryControllerState, "/xarm7_traj_controller/controller_state", 10)
         # steady clock: a step of the wall clock (WSL) would stop the joint states for as long
-        node.create_timer(0.01, self.publish, callback_group=group, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        node.create_timer(0.05, self.publish, callback_group=group, clock=Clock(clock_type=ClockType.STEADY_TIME))
         ActionServer(node, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, callback_group=group,
                      goal_callback=self.on_goal, cancel_callback=self.on_cancel)
 
@@ -68,7 +69,7 @@ class FakeController:
                 self.cancelled += 1
                 goal.canceled()
                 return FollowJointTrajectory.Result()
-            time.sleep(0.01)
+            time.sleep(0.02)
         getattr(goal, self.ends or "abort")()
         return FollowJointTrajectory.Result(error_code=self.error, error_string="tolerance")
 
