@@ -46,17 +46,18 @@ WINDOW_PARAMS = dict(frame_width=0.07, frame_depth=0.08, frame_lip=0.02, glass_t
 @pytest.fixture
 def make_node():
     """make_node(scene file or None) -> SceneObjects whose messages to move_group land in node.sent (lists of objects).
-    They are confirmed at once with success = node.answer; None = lost, no answer ever."""
+    They are confirmed at once with success = node.answer; None = no answer, unless a test sets it in node.answers later."""
     nodes = []
 
     def make(scene_file=None):
         rclpy.init(args=["--ros-args", "-p", f"scene_file:={scene_file}"] if scene_file else None)
         node = SceneObjects()
-        node.sent, node.answer = [], True
+        node.sent, node.answers, node.answer = [], [], True
 
         def call_async(request):
             node.sent.append(request.scene.world.collision_objects)
             future = Future()
+            node.answers.append(future)
             if node.answer is not None:
                 future.set_result(ApplyPlanningScene.Response(success=node.answer))
             return future
@@ -144,11 +145,21 @@ def test_window_is_sent_until_move_group_confirms_it(make_node, answer):
     assert len(node.sent) == 3 and all(node.window_objects == [o for o in s if o.id.startswith("window_")] for s in node.sent)
     node.on_scene(scene)                                                     # confirmed: silence
     assert len(node.sent) == 3
-    # an answer that belongs to an earlier window does not confirm the current one
+
+
+def test_a_late_answer_does_not_confirm_a_newer_window(make_node):
+    node = make_node()
+    window = Window(np.array([0.75, 0.0, 0.45]), np.eye(3), 0.8, 1.0)
+    scene = planning_scene("floor", *(b.id for b in node_objects(node, window)), stand_size=node.stand_size)
     node.answer = None
-    node.on_window(to_msg(replace(window, width=0.9)))
+    node.on_window(to_msg(window))
+    node.on_window(to_msg(replace(window, width=0.9)))                       # lost
+    node.answers[0].set_result(ApplyPlanningScene.Response(success=True))    # the first window has arrived, only now
     node.on_scene(scene)
-    assert len(node.sent) == 5
+    assert len(node.sent) == 3 and [o for o in node.sent[2] if o.id.startswith("window_")] == node.window_objects
+    node.answers[2].set_result(ApplyPlanningScene.Response(success=True))
+    node.on_scene(scene)
+    assert len(node.sent) == 3
 
 
 def node_objects(node, window):

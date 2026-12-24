@@ -59,17 +59,18 @@ class Run:
         self.wait(lambda: self.node.count_publishers(STOP_TOPIC), 60, "no safety_monitor")
 
     def turn(self):
-        """Turns joint 7 slowly, by 1 rad in 10 s, and returns when it moves -> future of the result."""
+        """Turns joint 7 by 0.5 rad in 10 s and returns when it moves -> future of the result. So slowly that CI machines, which
+        stand still for 0.3-0.4 s at times, do not exceed the path error of 0.025 rad by themselves."""
         from builtin_interfaces.msg import Duration
         from control_msgs.action import FollowJointTrajectory
         from trajectory_msgs.msg import JointTrajectoryPoint
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = JOINTS
-        goal.trajectory.points = [JointTrajectoryPoint(positions=(self.track[-1][1] + np.eye(7)[6]).tolist(), time_from_start=Duration(sec=10))]
+        goal.trajectory.points = [JointTrajectoryPoint(positions=(self.track[-1][1] + 0.5 * np.eye(7)[6]).tolist(), time_from_start=Duration(sec=10))]
         q0, sent = self.track[-1][1][6], self.client.send_goal_async(goal)
         self.wait(sent.done, 10, "no answer to the goal")
         assert sent.result().accepted
-        self.wait(lambda: self.track[-1][1][6] - q0 > 0.1, 15, "the arm does not move")
+        self.wait(lambda: self.track[-1][1][6] - q0 > 0.05, 15, "the arm does not move")
         return sent.result().get_result_async()
 
     def ends_after(self, action):
@@ -144,6 +145,7 @@ def test_a_second_run_a_frozen_computer_and_docker_stop_in_a_terminal(run):
         stop(second)
     output = second.stdout.read()
     assert second.returncode != 0 and "an arm is already running here" in output, output
+    assert "remap rule" not in output, output                   # the check's node must not read the launch arguments
 
     result = r.turn()
     (controller,) = pids("controller_manager/ros2_control_node")

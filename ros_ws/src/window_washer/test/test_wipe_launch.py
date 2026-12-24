@@ -100,7 +100,20 @@ def test_the_real_arm_gets_the_address_the_camera_driver_and_the_joint_states_of
     assert camera.parameters["rgb_camera.color_profile"] == "1280x720x15"
     assert p["perception"].parameters["segmentation"] == "onnx"
     assert p["wipe_scenario"].parameters["window_from"] == "camera" and "window_gate" in p
-    assert p["scene_objects"].parameters["scene_file"] == f"{PLACE}/surroundings.yaml"
+    for name in ("scene_objects", "wipe_scenario"):             # what MoveIt's scene gets, and what the executor expects in it
+        assert p[name].parameters["scene_file"] == f"{PLACE}/surroundings.yaml"
+
+
+def test_the_real_arm_with_a_measured_window_starts_exactly_this():
+    p = would_start(**{**REAL, "window": "manual"}, manual_kind="window", manual_distance="0.8")
+    assert set(p) == {
+        "ros2_control_node", "spawner", "limit_path_error", "joint_state_publisher", "robot_state_publisher", "static_transform_publisher",
+        "move_group",                                                                                       # the arm and MoveIt
+        "window_manual", "scene_objects", "contact_monitor", "safety_monitor", "run_recorder", "wipe_scenario"}
+    assert "xarm7_traj_controller" in p["spawner"].cmd
+    assert p["wipe_scenario"].parameters["window_from"] == "topic" and DRIVER in p["wipe_scenario"].remappings
+    assert p["wipe_scenario"].parameters["press_depth"] == -0.05               # a dry run unless the operator says otherwise
+    assert p["window_manual"].parameters["manual_distance"] == 0.8
 
 
 def test_rviz_has_no_execute_button_and_does_not_end_the_run():
@@ -174,6 +187,7 @@ def test_a_board_a_folder_of_make_scene_and_the_simulated_camera(tmp_path):
     assert p["scene_objects"].parameters["scene_file"] == f"{DESCRIPTION}/config/board_scene.yaml"
     assert "window_source" not in p and "realsense2_camera_node" not in p
     assert p["perception"].parameters["segmentation"] == "oracle"
+    assert {name for name in p if p[name].required} == REQUIRED | {"sim_camera", "perception", "window_gate"}
     assert would_start(window="camera", segmentation="onnx")["perception"].parameters["segmentation"] == "onnx"
 
     for name in ("scene.xml", "window.yaml", "surroundings.yaml"):

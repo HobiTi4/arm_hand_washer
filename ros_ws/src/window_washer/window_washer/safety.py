@@ -31,6 +31,7 @@ APPROACH_TOL = 1.05           # a plan made for exactly max_approach_speed may e
 DEPTH_TOL = 0.001             # [m] of a lane's depth: 4 N on the blade
 CLEARANCE = 0.01              # [m] closer to the surface than this the blade may touch it (error of the measured plane)
 LINK_RADIUS = 0.13            # [m] of the arm around its joint centres: the link meshes reach up to 129 mm
+RETREAT_TOL = 0.0002          # [m] of the way straight back from the surface (joints interpolated between the points)
 LANE_TOL = 0.005              # [m] between the path and the lane it claims to wipe
 FK_STEP = 0.01                # [rad] the path between two samples is checked in joint steps of at most this
 # --- plausible surface (the arm reaches 0.7 m + tool)
@@ -279,11 +280,11 @@ def check_plan(plan, limits, kin):
     return out
 
 
-def check_transfer(t, q, qd, window, limits, kin):
+def check_transfer(t, q, qd, window, limits, kin, clearance=CLEARANCE):
     """Problems of a motion between lanes or to / from home, as check_plan. t (n,) [s], q (n, 7) [rad], qd (n, 7) [rad/s]:
     exactly the points sent to the controller, with positions and velocities but without accelerations.
 
-    The arm and the whole tool have to stay CLEARANCE in front of the surface. MoveIt does not see to that: it lets the
+    The arm and the whole tool have to stay `clearance` [m] in front of the surface. MoveIt does not see to that: it lets the
     tool go up to 10 mm behind the surface (scene_objects.PRESS_LIMIT), because the blade has to while wiping.
     """
     out, path = _play(np.asarray(t, float), np.asarray(q, float), np.asarray(qd, float), limits, kin)
@@ -292,10 +293,27 @@ def check_transfer(t, q, qd, window, limits, kin):
     td, qs, vs, _ = path
     tcp, blade, points = kin.path(qs)
     depth = blade_depth(window, tcp, blade)
-    out += _check_in_front(window, td, points, kin, CLEARANCE)
+    out += _check_in_front(window, td, points, kin, clearance)
     out += _check_speed(td, _tcp_velocity(kin, qs, vs, tcp), limits.max_tcp_speed)
-    if depth.max() > -CLEARANCE:
-        out.append(f"the blade is {_place(-depth.max())} at t={td[depth.argmax()]:.2f} s, not {1000 * CLEARANCE:.0f} mm off it")
+    if depth.max() > -clearance:
+        out.append(f"the blade is {_place(-depth.max())} at t={td[depth.argmax()]:.2f} s, not {1000 * clearance:.0f} mm off it")
+    return out
+
+
+def check_retreat(t, q, window, limits, kin):
+    """Problems of the motion straight back from the surface after a stop, as check_transfer, with the speeds of
+    lane_velocities. It may start with the blade on the surface, but it must never go closer to it and has to end CLEARANCE off."""
+    out, path = _play(np.asarray(t, float), np.asarray(q, float), lane_velocities(t, q), limits, kin)
+    if path is None:
+        return out
+    td, qs, vs, _ = path
+    tcp, blade, _ = kin.path(qs)
+    depth = blade_depth(window, tcp, blade)
+    out += _check_speed(td, _tcp_velocity(kin, qs, vs, tcp), limits.max_tcp_speed)
+    if np.max(depth - np.minimum.accumulate(depth)) > RETREAT_TOL:
+        out.append("the way back goes towards the surface")
+    if depth[-1] > -CLEARANCE:
+        out.append(f"it ends {_place(-depth[-1])}")
     return out
 
 
