@@ -41,7 +41,7 @@ SCENES = {"window": ("mjcf/scene_window.xml", "config/window_sim.yaml", "config/
 
 # parameters of poc.yaml that are also launch arguments
 PARAMETERS = {"press_depth": "[m] behind the surface; negative = that far off it, without contact",
-              "corner_pause": "[s] a dry run waits in each corner of the surface, to measure the distance to the glass",
+              "stop_at_corners": "true: a dry run stops in each corner of the surface until the next start, to measure the distance",
               **{f"manual_{name}": "for window:=manual, see poc.yaml" for name in
                  ("kind", "distance", "offset_left", "center_height", "width", "height", "yaw_deg", "tilt_deg")}}
 ARGUMENTS = [

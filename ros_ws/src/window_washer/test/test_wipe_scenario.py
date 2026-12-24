@@ -9,9 +9,7 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from rcl_interfaces.msg import Log
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -192,8 +190,10 @@ def test_a_run_from_start_to_done(make):
     o.start("DONE")
     lanes = o.scenario.plan.lanes
     assert len(lanes) == 2
-    order = [s for i in range(2) for s in ("TRANSFER", f"LANE: {i}")]
-    assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", "TRANSFER", *order, "TRANSFER", "DONE"]
+    # whenever the arm stands within the run, the state says that it will move by itself
+    zero, plan = "TRANSFER: zeroing the force, the arm will move by itself", "TRANSFER: planning, the arm will move by itself"
+    order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}")]
+    assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", zero, *order, plan, "TRANSFER", "DONE"]
     assert [m.split()[0] for m in arm.motions] == ["transfer", "lane", "transfer", "lane", "transfer"]
     assert np.allclose(arm.q, o.scenario.home_q)
     # the force is zeroed before the first motion and at the approach pose of every lane, after the arm has stood still
@@ -202,31 +202,48 @@ def test_a_run_from_start_to_done(make):
     assert len(arm.motions) == 5
 
 
-def test_dry_run_waits_in_the_corners_to_be_measured(make):
-    o = ready(make("corner_pause:=0.5"))
-    said, times = [], []
-
-    def on_log(msg):
-        if msg.msg.startswith(("MEASURE", "the arm moves on")):
-            said.append((msg.msg, o.states[-1], len(o.scenario.arm.motions)))
-            times.append(time.monotonic())
-    o.operator.create_subscription(Log, "/rosout", on_log, 100)
+def test_dry_run_stops_in_the_corners_until_the_next_start(make):
+    o = ready(make("stop_at_corners:=true"))
+    arm = o.scenario.arm
     o.start("WAIT_CONFIRM")
-    o.until(lambda: o.operator.count_publishers("/rosout") >= 2)
+    assert "it stops in 4 corners" in wipe_scenario.describe_plan(o.scenario.plan, 0.043, 100, 4)
+    for n, corner in enumerate(("TOP LEFT", "BOTTOM LEFT", "TOP RIGHT", "BOTTOM RIGHT"), 1):
+        o.start(f"MEASURE: {corner} corner")
+        text = o.states[-1]
+        assert "should be 50 mm in front of the window" in text and "does NOT move before /wipe/start" in text and "HANDS AWAY" in text
+        time.sleep(0.5)                                                                # somebody has a hand in the gap
+        assert o.states[-1] == text and len(arm.motions) == n and arm._busy.acquire(blocking=False) is False
+    o.remove("safety_monitor")
+    o.until(lambda: not o.scenario.watched())
+    o.refused("safety_monitor does not run")                                           # the same checks as before every start
+    o.stop_pub = o.node("safety_monitor").create_publisher(String, STOP_TOPIC, 10)
+    o.until(lambda: o.scenario.watched())
     o.start("DONE")
-    corners = [text.split(" (")[0].removeprefix("MEASURE at the ") for text, *_ in said[::2]]
-    assert corners == ["TOP LEFT", "BOTTOM LEFT", "TOP RIGHT", "BOTTOM RIGHT"]
-    assert all("50 mm in front of the window" in text for text, *_ in said[::2])
-    assert [n for *_, n in said[::2]] == [1, 2, 3, 4] and {state for _, state, _ in said[::2]} == {"TRANSFER"}
-    assert np.all(np.diff(times)[::2] > 0.4)
-    o.scenario.set_parameters([Parameter("corner_pause", value=30.0)])
+    assert len(arm.motions) == 5
+
+
+@pytest.mark.parametrize("leave", ["stop", "reset", "window"])
+def test_leaving_a_corner_without_a_start(make, leave):
+    o = ready(make("stop_at_corners:=true"))
     o.start("WAIT_CONFIRM")
-    o.start("TRANSFER")
-    o.until(lambda: said[-1][0].startswith("MEASURE"))
-    o.stop_pub.publish(String(data="too close"))                                       # the operator measured, and does not like it
-    o.until(lambda: o.states[-1] == "STOPPED: too close", 0.5)
-    o.until(lambda: not o.scenario.worker.is_alive(), 1.0)
-    assert len(o.scenario.arm.motions) == 6                                            # five of the first run, one transfer
+    o.start("MEASURE: TOP LEFT")
+    if leave == "stop":
+        o.stop_pub.publish(String(data="too close"))
+        o.until(lambda: o.states[-1] == "STOPPED: too close", 0.5)
+    elif leave == "window":
+        o.publish_window(MOVED)
+        o.until(lambda: o.states[-1] == "STOPPED: /window changed during the run", 0.5)
+    ok, message = o.call(RESET_SERVICE)
+    assert ok and o.states[-1] == "IDLE" and not o.scenario.worker.is_alive(), message
+    time.sleep(0.4)
+    assert o.scenario.arm.motions == ["transfer"]
+
+
+def test_a_contact_run_does_not_stop_in_the_corners(make):
+    o = ready(make("stop_at_corners:=true", "press_depth:=0.005"))
+    o.start("WAIT_CONFIRM")
+    o.start("DONE")
+    assert not any(s.startswith("MEASURE") for s in o.states)
 
 
 def test_starts_that_are_refused(make):
@@ -410,7 +427,8 @@ def test_search_finds_the_window(make, monkeypatch):
     assert np.allclose(o.scenario.plan.window.position, WINDOW.position)
     assert np.allclose(arm.q, VIEW_POSES[7:]) and arm.motions == ["way to the view pose"] * 2
     o.start("DONE")
-    assert o.states[:4] == ["IDLE", "SEARCHING", "PLANNING", o.states[3]]
+    assert "SEARCHING: looking from view pose 2 of 2, the arm will move by itself" in o.states
+    assert [s for s in o.states if not s.startswith("SEARCHING")][:2] == ["IDLE", "PLANNING"]
 
 
 def test_search_without_a_window(make, monkeypatch):

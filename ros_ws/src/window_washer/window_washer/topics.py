@@ -23,10 +23,12 @@ IDLE = "IDLE"                           # nothing planned
 SEARCHING = "SEARCHING"                 # moving between view poses, waiting for /window
 PLANNING = "PLANNING"
 WAIT_CONFIRM = "WAIT_CONFIRM"           # detail: press_depth, coverage and notes of the plan
-TRANSFER = "TRANSFER"                   # collision-free motion off the surface
+TRANSFER = "TRANSFER"                   # collision-free motion off the surface. The arm may stand first, detail: ..., BY_ITSELF
 LANE = "LANE"                           # detail: lane index, from 0
+MEASURE = "MEASURE"                     # dry run with stop_at_corners: the arm stands in a corner of the surface until START_SERVICE
 DONE = "DONE"
 STOPPED = "STOPPED"                     # detail: the reason
+BY_ITSELF = "the arm will move by itself"               # end of a detail while the arm stands within a run
 MOVING_STATES = (SEARCHING, TRANSFER, LANE)             # the arm may move: safety_monitor and run_recorder are active
 
 PLAN_MARKERS_TOPIC = "/wipe/plan_markers"   # visualization_msgs/MarkerArray, latched: the plan, shown by config/wipe.rviz

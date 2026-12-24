@@ -4,7 +4,7 @@
     any state --stop message or any error--> STOPPED --reset--> IDLE
 
 The arm moves only in SEARCHING, TRANSFER and LANE, and each of the two phases with motion begins with a call of START_SERVICE by
-the operator. window_from:=camera: the first start sends the arm through the view poses until perception finds the window.
+the operator. In a dry run with stop_at_corners it also stands in the state MEASURE in each corner of the surface, until the next start. window_from:=camera: the first start sends the arm through the view poses until perception finds the window.
 window_from:=topic: /window is there already (simulation, or measured by hand), the first start only plans.
 
 START_SERVICE refuses, with the reason and without changing anything, when a part that the run relies on is missing.
@@ -41,9 +41,9 @@ from window_washer.safety import SafetyModel, check_plan, check_transfer, lane_v
 from window_washer.safety_monitor import read_limits
 from window_washer.simple_paths import joint_line
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import (DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_STATES, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE,
-                                  PLAN_MARKERS_TOPIC, PLANNING, RESET_SERVICE, SEARCHING, START_SERVICE, STATE_TOPIC, STOP_TOPIC,
-                                  STOPPED, TRANSFER, WAIT_CONFIRM, format_state)
+from window_washer.topics import (BY_ITSELF, DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MEASURE, MOVING_STATES, NEW_SEARCH_SERVICE,
+                                  PERCEPTION_RESET_SERVICE, PLAN_MARKERS_TOPIC, PLANNING, RESET_SERVICE, SEARCHING,
+                                  START_SERVICE, STATE_TOPIC, STOP_TOPIC, STOPPED, TRANSFER, WAIT_CONFIRM, format_state)
 from window_washer.window import Window, quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
@@ -60,8 +60,9 @@ class WipeScenario(Node):
     def __init__(self):
         super().__init__("wipe_scenario")
         self.limits = read_limits(self)                     # ValueError without config/poc.yaml
-        for name in ("press_depth", "approach_dist", "wipe_speed", "corner_pause"):
+        for name in ("press_depth", "approach_dist", "wipe_speed"):
             self.declare_parameter(name, Parameter.Type.DOUBLE)
+        self.declare_parameter("stop_at_corners", False)
         self.home_q = np.array(self.declare_parameter("home_q", Parameter.Type.DOUBLE_ARRAY).value, float)
         source = self.declare_parameter("window_from", "topic").value
         if source not in ("topic", "camera"):
@@ -143,9 +144,16 @@ class WipeScenario(Node):
             state, plan = self.state, self.plan
             if state == STOPPED:
                 raise ArmError(f"stopped ({self.detail}). Remove the cause, then call {RESET_SERVICE}")
-            if state not in (IDLE, DONE, WAIT_CONFIRM):
+            if state not in (IDLE, DONE, WAIT_CONFIRM, MEASURE):
                 raise ArmError(f"the run is going on ({format_state(state, self.detail)})")
-            self.check_parts(searching=self.camera and state != WAIT_CONFIRM)
+            self.check_parts(searching=self.camera and state in (IDLE, DONE))
+            if state == MEASURE:
+                with self.lock:
+                    if self.state != MEASURE:
+                        raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)})")
+                    self.set_state(TRANSFER, BY_ITSELF)     # stand_to_measure() waits for this
+                response.success, response.message = True, "the arm moves on"
+                return response
             if state == WAIT_CONFIRM and plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
                 self.zero_force(contact=True)
             phase, text = ((self.wipe, "the arm wipes") if state == WAIT_CONFIRM else
@@ -162,6 +170,8 @@ class WipeScenario(Node):
         if self.state in (*MOVING_STATES, PLANNING):
             response.message = f"the run is going on ({self.state}): to stop it, publish a reason on {STOP_TOPIC}"
             return response
+        if self.state == MEASURE:
+            self.halt("reset by the operator")              # ends the run, which waits in stand_to_measure()
         self.worker.join(5.0) if self.worker.is_alive() else None
         try:
             with self.lock:                                 # a stop that comes now waits and then counts for the new state
@@ -189,7 +199,7 @@ class WipeScenario(Node):
             if same and self.state != SEARCHING:
                 return
             self.window = window
-            if self.state in (TRANSFER, LANE):
+            if self.state in (TRANSFER, LANE, MEASURE):
                 self.halt(f"{WINDOW_TOPIC} changed during the run")
             elif self.state == WAIT_CONFIRM:                # PLANNING notices it itself
                 self.get_logger().warn(f"{WINDOW_TOPIC} changed: planning again")
@@ -276,10 +286,10 @@ class WipeScenario(Node):
         if self.window is None:
             self.go_straight(self.home_q)
         else:
-            self.arm.move_to(self.home_q)                   # around the window as it was
+            self.arm.move_to(self.home_q, lambda _, detail="": self.set_state(SEARCHING, detail))     # around the old window
         for i, q in enumerate(self.view_poses, 1):
             self.go_straight(q)
-            self.get_logger().info(f"looking from view pose {i} of {len(self.view_poses)}")
+            self.set_state(SEARCHING, f"looking from view pose {i} of {len(self.view_poses)}, {BY_ITSELF}")
             if self.wait(VIEW_TIME if i < len(self.view_poses) else LAST_VIEW_TIME, until=found):
                 return self.make_plan()
         self.go_straight(self.home_q)
@@ -314,7 +324,7 @@ class WipeScenario(Node):
                 if self.window is window:
                     self.plan = plan
                     self.marker_pub.publish(plan_markers(plan))
-                    self.get_logger().info(describe_plan(plan, *self.transfers(plan)))
+                    self.get_logger().info(describe_plan(plan, *self.transfers(plan), len(self.stops_at_corners(plan)) * 2))
                     return self.set_state(WAIT_CONFIRM, format_plan(plan.press_depth, plan.coverage, plan.notes))
 
     def checked_plan(self, window):
@@ -340,51 +350,58 @@ class WipeScenario(Node):
         gap = min(self.arm.transfer_gap(a, b) for a, b in zip(ends[::2], ends[1::2], strict=True))
         p, _ = self.kinematics.fk(ends)
         way = np.linalg.norm(p[1::2] - p[::2], axis=1)
-        corners = 0 if plan.press_depth >= 0 else 4 * self.get_parameter("corner_pause").value
-        return gap, DETOUR * way.sum() / self.arm.transfer_speed + sum(lane.t[-1] + STAND_TIME for lane in plan.lanes) + corners
+        return gap, DETOUR * way.sum() / self.arm.transfer_speed + sum(lane.t[-1] + STAND_TIME for lane in plan.lanes)
 
     def wipe(self):
         """The confirmed plan: transfers and lanes, then home."""
-        plan, force_known, last = self.plan, True, None
+        plan, force_known, lane = self.plan, True, None
         contact = plan.press_depth >= 0
+        measure = self.stops_at_corners(plan)
 
-        def on_motion(state, detail=""):                    # called by the executor before every motion
-            nonlocal force_known, last
+        def on_state(state, detail=""):                     # called by the executor before every motion
+            nonlocal force_known, lane
             if state == LANE:                               # the arm stands at the approach pose
-                last = detail
+                lane = detail
+                if lane in measure:
+                    self.stand_to_measure("TOP " + measure[lane], plan)
                 if force_known:
+                    self.set_state(TRANSFER, f"zeroing the force, {BY_ITSELF}")
                     force_known = self.zero_force(contact)
-                self.measure_corner(plan, last, "top")
-                self.set_state(state, detail)
-            else:                                           # it stands at the retract pose of the lane before, if there was one
-                self.set_state(state, detail)
-                self.measure_corner(plan, last, "bottom")
+            elif lane in measure:                           # at the retract pose of the lane before
+                self.stand_to_measure("BOTTOM " + measure[lane], plan)
+                lane = None
+            self.set_state(state, detail)
         self.leave_surface()
-        self.set_state(TRANSFER)
+        self.set_state(TRANSFER, f"zeroing the force, {BY_ITSELF}")
         force_known = self.zero_force(contact)
-        self.arm.run_plan(plan, on_motion)
-        on_motion(TRANSFER)
-        self.arm.move_to(self.home_q)
+        self.arm.run_plan(plan, on_state)
+        self.arm.move_to(self.home_q, on_state)
         self.set_state(DONE)
 
-    def measure_corner(self, plan, i, end):
-        """In a dry run with corner_pause > 0 the arm stands at both ends of the first and the last lane, i.e. in the corners of
-        the surface, so that the operator can measure the distance to the glass."""
-        pause = self.get_parameter("corner_pause").value
-        if pause <= 0 or plan.press_depth >= 0 or i not in (0, len(plan.lanes) - 1):
-            return
-        side = "MIDDLE" if len(plan.lanes) == 1 else "LEFT" if plan.lanes[i].u < 0 else "RIGHT"
-        self.get_logger().info(f"MEASURE at the {end.upper()} {side} (seen from the robot): the middle of the rubber edge should be "
-                               f"{1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}. The arm stands for {pause:.0f} s, "
-                               "THEN IT MOVES ON")
-        self.wait(pause)
-        self.get_logger().info("the arm moves on")
+    def stops_at_corners(self, plan):
+        """{lane: side} where the arm stops to be measured: the first and the last lane of a dry run with stop_at_corners."""
+        if plan.press_depth >= 0 or not self.get_parameter("stop_at_corners").value:
+            return {}
+        last = len(plan.lanes) - 1
+        return {0: "LEFT", last: "RIGHT"} if last else {0: "MIDDLE"}
+
+    def stand_to_measure(self, corner, plan):
+        """The arm stands in a corner of the surface until the operator calls START_SERVICE: somebody has a hand between the blade
+        and the glass, so nothing here may let the arm move on by itself. ArmError after a stop or a reset."""
+        distance = f"the middle of the rubber edge should be {1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}"
+        self.set_state(MEASURE, f"{corner} corner seen from the robot, {distance}. The arm does NOT move before {START_SERVICE} is "
+                                "called. EVERYBODY TAKES THEIR HANDS AWAY before that call")
+        while self.state == MEASURE:
+            time.sleep(0.02)
+        if self.state != TRANSFER:                          # only on_start leads there
+            raise ArmError(self.detail)
 
 
 # ---------------------------------------------------------------------------------------------------- the plan for people
 
-def describe_plan(plan, gap, seconds):
-    """The plan in plain words, for the operator who decides about it. gap: smallest distance of the transfers [m]."""
+def describe_plan(plan, gap, seconds, corners=0):
+    """The plan in plain words, for the operator who decides about it. gap: smallest distance of the transfers [m]; corners:
+    number of times the arm stops to be measured."""
     w, depth = plan.window, 1000 * plan.press_depth
     touch = ((f"the blade will TOUCH the {w.kind}: pressed {depth:.1f} mm into it" if depth >= 0 else
               f"DRY RUN, no contact: the blade stays {-depth:.0f} mm in front of the {w.kind}")
@@ -392,6 +409,7 @@ def describe_plan(plan, gap, seconds):
     lines = [f"{w.kind.upper()} {w.width:.2f} x {w.height:.2f} m, {-w.position @ w.normal:.2f} m from the arm axis, its centre "
              f"{w.position[2]:+.2f} m from the arm base", touch,
              f"{len(plan.lanes)} lanes, {100 * plan.coverage:.0f} % of the surface, about {max(1, round(seconds / 60))} min",
+             *([f"it stops in {corners} corners until {START_SERVICE} is called, to measure the distance to the {w.kind}"] if corners else []),
              *(f"note: {note}" for note in plan.notes),
              f"to START THE ARM call {START_SERVICE}; to drop the plan call {RESET_SERVICE}"]
     return "\n  ".join(["THE PLAN", *lines])

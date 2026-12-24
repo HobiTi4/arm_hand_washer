@@ -16,7 +16,7 @@ from window_washer.window import Window
 
 DEPTH = -0.03                   # closer than executor.NEAR: after a stop in a lane the arm has to go back first
 # faster than the arm may ever be, to keep the test short
-FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.12, max_tcp_speed=0.25, max_joint_speed=1.0)
+FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.12, max_tcp_speed=0.15, max_arm_speed=0.15, max_joint_speed=1.0)
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     assert rig.moved_since(still) < 1e-6                                                # planning never moves the arm
     rig.start()
     rig.wait_until(lambda: np.abs(rig.q - HOME).max() > 0.1, 60)
-    assert rig.state == "TRANSFER"
+    assert rig.states[-1][1] == "TRANSFER" and "TRANSFER: planning, the arm will move by itself" in [s for _, s in rig.states]
     t = time.monotonic()
     took.append(rig.stopped_after("stop in a transfer"))
     rest = [rig.rest_after(t)]
@@ -116,7 +116,8 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     states = [s for _, s in rig.states]
     last = states[len(states) - 1 - states[::-1].index("PLANNING"):]
     lanes = [s for s in last if s.startswith("LANE")]
-    changes = [s for before, s in zip([""] + last, last, strict=False) if s != before and not s.startswith("WAIT")]
+    short = [s if s.startswith("LANE") else s.split(":")[0] for s in last]
+    changes = [s for before, s in zip([""] + short, short, strict=False) if s != before and s != WAIT_CONFIRM]
     assert changes == ["PLANNING", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"] and len(lanes) == 2
     begin = rig.states[len(states) - len(last)][0]
     for (t0, state), (t1, _) in zip(rig.states[-len(last):-1], rig.states[-len(last) + 1:], strict=True):

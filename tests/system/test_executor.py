@@ -144,7 +144,8 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
     monkeypatch.setattr(arm, "_run", noted)
     arm.run_plan(WipePlan(WINDOW, -0.02, lanes, 0.1), lambda state, detail="": states.append(format_state(state, detail)))
     time.sleep(0.1)
-    assert states == ["TRANSFER", "LANE: 0", "TRANSFER", "LANE: 1"]
+    stands = "TRANSFER: planning, the arm will move by itself"
+    assert states == [stands, "TRANSFER", "LANE: 0", stands, "TRANSFER", "LANE: 1"]
     t, q = recorder.since(marks[0][0])
     parts = [q[(t >= t0) & (t <= t1 + 0.05)] for t0, t1 in marks]
     errors = [lane_error(tcp(l.q), tcp(part)) for l, part in zip(lanes, parts[1::2], strict=True)]

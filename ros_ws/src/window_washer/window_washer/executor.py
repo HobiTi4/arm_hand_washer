@@ -47,7 +47,7 @@ from window_washer.scene_objects_node import collision_object
 from window_washer.simple_paths import straight_back
 from window_washer.stall_guard import goal_tolerances
 from window_washer.strokes import BLADE_LENGTH
-from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
+from window_washer.topics import BY_ITSELF, JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
@@ -195,11 +195,13 @@ class ArmExecutor:
             raise ArmError(f"the blade is {1000 * gap:.0f} mm in front of the surface and the arm cannot go straight back "
                            f"({why}): move it by hand, best to home_q")
 
-    def move_to(self, q):
+    def move_to(self, q, on_state=lambda state, detail="": None):
         """Transfer to q: planned by MoveIt around the scene. The TCP is never faster than the parameter transfer_speed, no
         part of the arm and the tool faster than max_arm_speed.
+        on_state is called with TRANSFER twice: with a detail while the arm stands and MoveIt plans, without one when it moves.
         Refused if the start or the end does not pass safety.check_transfer, e.g. with the blade on the surface."""
         with self._motion():
+            on_state(TRANSFER, f"planning, {BY_ITSELF}")
             now, q = self.current_q(), np.asarray(q, float)
             self._check_scene()
             for name, pose in (("start", now), ("end", q)):
@@ -209,7 +211,9 @@ class ArmExecutor:
                 if not self.is_valid(pose):
                     raise ArmError(f"transfer refused: MoveIt rejects its {name} pose (collision or joint limit)")
             if np.abs(q - now).max() > 1e-3:
-                self._run(self._plan_transfer(now, q), "transfer")
+                trajectory = self._plan_transfer(now, q)
+                on_state(TRANSFER)
+                self._run(trajectory, "transfer")
 
     def run_lane(self, lane):
         """Run a wipe_plan.LanePath as it is. The arm must stand at lane.q[0]."""
@@ -231,8 +235,8 @@ class ArmExecutor:
     def run_plan(self, plan, on_state=lambda state, detail="": None):
         """All lanes of a wipe_plan.WipePlan, each after a transfer to its start. Ends at the last lane's retract pose.
         Refused if safety.check_plan finds a problem or the plan is for another window than /window.
-        on_state(TRANSFER) and on_state(LANE, index) are called before each motion, with the arguments of
-        topics.format_state: TRANSFER when the lane before is finished, LANE when the arm stands at the lane's start."""
+        on_state has the arguments of topics.format_state: TRANSFER when the lane before is finished, see move_to, and
+        (LANE, index) when the arm stands at the lane's start."""
         with self._motion():
             self._check_scene()
             self._check_window(plan.window, 0.001)
@@ -240,8 +244,7 @@ class ArmExecutor:
             if problems:
                 raise ArmError(f"the plan is not safe: {'; '.join(problems)}")
             for i, lane in enumerate(plan.lanes):
-                on_state(TRANSFER)
-                self.move_to(lane.q[0])
+                self.move_to(lane.q[0], on_state)
                 self._check_window(plan.window, self._limits.max_window_jump)
                 on_state(LANE, i)
                 self.run_lane(lane)

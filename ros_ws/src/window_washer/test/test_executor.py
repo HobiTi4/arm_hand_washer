@@ -286,7 +286,8 @@ def test_run_plan_looks_at_the_window_before_every_lane(rig, monkeypatch):
             arm._window = replace(window, position=window.position - [0.05, 0, 0])
     with pytest.raises(ArmError, match="50 mm away"):
         arm.run_plan(plan, on_state)
-    assert states == [("TRANSFER",), ("LANE", 0), ("TRANSFER",)] and controller.goals == 1
+    stands = ("TRANSFER", "planning, the arm will move by itself")
+    assert states == [stands, ("LANE", 0), stands] and controller.goals == 1
     arm.reset()
     with pytest.raises(ArmError, match="50 mm away"):
         arm.run_plan(plan, on_state)
