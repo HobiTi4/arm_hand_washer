@@ -165,9 +165,6 @@ def test_a_board_a_folder_of_make_scene_and_the_simulated_camera(tmp_path):
 
 
 def test_the_manual_window_gets_its_values():
-    with open(os.path.join(SHARE, "config", "poc.yaml")) as f:
-        if "manual_kind" not in f.read():
-            pytest.skip("window_manual is not merged yet")
     p = would_start(window="manual", manual_kind="board", manual_distance="0.8", manual_offset_left="0", manual_yaw_deg="-3")
     v = p["window_manual"].parameters
     assert (v["manual_kind"], v["manual_distance"], v["manual_offset_left"], v["manual_yaw_deg"]) == ("board", 0.8, 0.0, -3.0)
