@@ -45,6 +45,8 @@ def test_warp_moves_picture_and_label_together():
         assert ((x[0] > 0.5) == (lab == classes.BOARD))[inside].float().mean() > 0.985
         seen += bool((lab == classes.BOARD).any())
     assert seen > 15
+    x, lab = train.warp(rgb, label, None, rng)          # a picture from the arm: turned by 180 deg at most
+    assert (lab != classes.IGNORE).float().mean() > 0.9
     y = train.photometric(x[None].repeat(4, 1, 1, 1), rng)
     assert y.shape == (4, *x.shape) and 0 <= y.min() and y.max() <= 1
 

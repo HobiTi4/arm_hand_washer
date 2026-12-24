@@ -4,7 +4,7 @@
     python cv/train.py train  --out data/cv/models/run1 --steps 20000     # continues from <out>/last.pt after a stop
     python cv/train.py export --out data/cv/models/run1 --onnx surface_seg.onnx
 
-LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch is half synthetic, half real.
+LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch mixes the three sources.
 Two workers only decode the files, the GPU does the augmentation. <out>/best.pt is the best checkpoint on the val pictures; the
 test pictures are never touched here.
 """
@@ -21,8 +21,11 @@ from torchvision.models.segmentation import LRASPP_MobileNet_V3_Large_Weights, l
 from torchvision.models.segmentation.lraspp import LRASPPHead
 
 ROOT = Path(__file__).resolve().parents[1]
-# How often a picture of each kind is drawn within its half of the batch
-KIND_SHARE = {"synth": {"window": 0.35, "board": 0.35, "both": 0.15, "none": 0.15}, "real": {"window": 0.36, "board": 0.39, "none": 0.25}}
+BATCH = {                       # source: pictures of it in every batch, how often each kind is drawn
+    "synth": (5, {"window": 0.35, "board": 0.35, "both": 0.15, "none": 0.15}),
+    "arm": (4, {"window": 0.5, "board": 0.5}),
+    "real": (7, {"window": 0.36, "board": 0.39, "none": 0.25}),
+}
 
 # What the model may answer for each label without a loss: real photos do not say which part is the frame. On a real photo of a board
 # an unlabelled window may be in view, so its background is only "not a board".
@@ -61,18 +64,16 @@ class Pictures(torch.utils.data.Dataset):
     def __getitem__(self, i):
         r = self.rows[i]
         label = decode_png(read_file(str(r["label"])))[0]
-        if "image_id" in r and r["kind"] != "none":
+        if r["source"] == "real" and r["kind"] != "none":
             label[label == 0] = NOT_BOARD if r["kind"] == "board" else UNSURE_BACKGROUND
-        return decode_jpeg(read_file(str(r["image"])), mode=ImageReadMode.RGB), label, evaluate.target_box(label)
+        return decode_jpeg(read_file(str(r["image"])), mode=ImageReadMode.RGB), label, None if r["source"] == "arm" else evaluate.target_box(label)
 
 
-def batches(rows, size, rng):
-    """Endless index lists for `rows` = synthetic + real rows: half of each source, the kinds as in KIND_SHARE."""
-    groups = {(s, k): [i for i, r in enumerate(rows) if ("image_id" in r) == (s == "real") and r["kind"] == k]
-              for s, kinds in KIND_SHARE.items() for k in kinds}
+def batches(rows, rng):
+    """Endless lists of indices into `rows`, mixed as in BATCH."""
+    groups = {(s, k): [i for i, r in enumerate(rows) if (r["source"], r["kind"]) == (s, k)] for s, (_, kinds) in BATCH.items() for k in kinds}
     while True:
-        yield [int(rng.choice(groups[s, rng.choice(list(kinds), p=list(kinds.values()))]))
-               for s, kinds in KIND_SHARE.items() for _ in range(size // 2)]
+        yield [int(rng.choice(groups[s, rng.choice(list(kinds), p=list(kinds.values()))])) for s, (n, kinds) in BATCH.items() for _ in range(n)]
 
 
 def warp(rgb, label, box, rng):
@@ -80,12 +81,16 @@ def warp(rgb, label, box, rng):
 
     Half of the views are framed on `box`, the window or board (evaluate.target_box), which is then 0.6-1.8 x as large as the view:
     on the arm the camera is so close that a surface fills the picture, but in the photos and the synthetic pictures that is rare.
+    box = None: a picture from the arm itself. It stays about as it is, or is turned by 180 deg.
     Outside the picture the rgb is one random colour and the label IGNORE.
     """
     h, w = label.shape
     cover = max(WIDTH / w, HEIGHT / h)
     # scale = model pixels per picture pixel; x0, y0 = the picture point in the middle of the view, always inside the picture
-    if rng.random() < 0.5:
+    angle = rng.uniform(0, 2 * math.pi)
+    if box is None:
+        scale, x0, y0, angle = cover * rng.uniform(1, 1.15), w / 2, h / 2, rng.choice((0, math.pi)) + rng.normal(0, 0.05)
+    elif rng.random() < 0.5:
         size = math.sqrt((box[2] - box[0]) * (box[3] - box[1]))
         scale = min(4 * cover, math.exp(rng.uniform(math.log(0.6), math.log(1.8))) * WIDTH / size)
         x0, y0 = rng.uniform(box[0], box[2]), rng.uniform(box[1], box[3])
@@ -95,7 +100,7 @@ def warp(rgb, label, box, rng):
     rgb = rgb[None].float() / 255
     if scale < 0.8:                                                         # shrink first, sampling alone would alias
         rgb = F.interpolate(rgb, scale_factor=scale, mode="bilinear", antialias=True)
-    angle, stretch, flip = rng.uniform(0, 2 * math.pi), math.exp(rng.normal(0, 0.1)), rng.choice((-1, 1))
+    stretch, flip = math.exp(rng.normal(0, 0.1)), rng.choice((-1, 1))
     c, s = math.cos(angle) / scale, math.sin(angle) / scale
     v, u = torch.meshgrid(torch.arange(HEIGHT, device=rgb.device) + 0.5, torch.arange(WIDTH, device=rgb.device) + 0.5, indexing="ij")
     u, v = (u - WIDTH / 2) * stretch * flip, (v - HEIGHT / 2) / stretch
@@ -194,14 +199,13 @@ def torch_predictor(model):
 def validate(model, data):
     """Numbers on the val pictures, each at its own fixed random roll, every second one close. "score" chooses the checkpoint."""
     model.eval()
-    synth, real = evaluate.load(data, "synth", "val"), evaluate.load(data, "real", "val")
-    rng = np.random.default_rng(0)
-    views = [(rng.uniform(0, 360), rng.random() < 0.5) for _ in synth + real]
-    c, _ = evaluate.measure(torch_predictor(model), synth, views[:len(synth)])
-    _, pictures = evaluate.measure(torch_predictor(model), real, views[len(synth):])
+    rows, rng = {s: evaluate.load(data, s, "val") for s in BATCH}, np.random.default_rng(0)
+    views = {s: [(rng.uniform(0, 360), rng.random() < 0.5) for _ in rows[s]] for s in ("synth", "real")}
+    views["arm"] = [(180 * (n % 2), False) for n in range(len(rows["arm"]))]
+    (synth, _), (arm, _), (_, pictures) = (evaluate.measure(torch_predictor(model), rows[s], views[s]) for s in ("synth", "arm", "real"))
+    out = {f"{s} {n}": v for s, c in (("synth", synth), ("arm", arm)) for n, v in zip(NAMES, evaluate.iou(c), strict=True)}
     s = evaluate.summary(pictures)
-    out = dict(zip(NAMES, evaluate.iou(c), strict=True)) | s
-    return {"score": np.mean([evaluate.iou(c).mean(), s["window IoU"], s["board IoU"]])} | out
+    return {"score": np.mean([evaluate.iou(synth).mean(), evaluate.iou(arm).mean(), s["window IoU"], s["board IoU"]])} | out | s
 
 
 def save(checkpoint, path):
@@ -210,7 +214,7 @@ def save(checkpoint, path):
     path.with_suffix(".tmp").replace(path)
 
 
-def train(out, data, steps, batch, lr, val_every, start):
+def train(out, data, steps, lr, val_every, start):
     out.mkdir(parents=True, exist_ok=True)
     model = build().cuda().to(memory_format=torch.channels_last)
     if start:
@@ -226,9 +230,9 @@ def train(out, data, steps, batch, lr, val_every, start):
         step, best = c["step"], c["best"]
         print(f"continuing at step {step}", flush=True)
 
-    rows = evaluate.load(data, "synth", "train") + evaluate.load(data, "real", "train")
+    rows = [r for s in BATCH for r in evaluate.load(data, s, "train")]
     rng = np.random.default_rng(step)
-    loader = torch.utils.data.DataLoader(Pictures(rows), batch_sampler=batches(rows, batch, rng), num_workers=2, collate_fn=list,
+    loader = torch.utils.data.DataLoader(Pictures(rows), batch_sampler=batches(rows, rng), num_workers=2, collate_fn=list,
                                          prefetch_factor=3)
     started, losses = time.time(), []
     for pictures in loader:
@@ -298,12 +302,11 @@ if __name__ == "__main__":
     ap.add_argument("--data", type=Path, default=ROOT / "data/cv")
     ap.add_argument("--steps", type=int, default=20000)
     ap.add_argument("--start", type=Path, help="checkpoint (best.pt) to start from, e.g. to go on with new photos")
-    ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--val-every", type=int, default=2000)
     ap.add_argument("--onnx", type=Path, default=ROOT / "ros_ws/src/window_washer/models/surface_seg.onnx")
     a = ap.parse_args()
     if a.what == "train":
-        train(a.out, a.data, a.steps, a.batch, a.lr, a.val_every, a.start)
+        train(a.out, a.data, a.steps, a.lr, a.val_every, a.start)
     else:
         export(a.out, a.onnx)

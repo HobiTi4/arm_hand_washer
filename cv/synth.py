@@ -3,13 +3,14 @@
 
     python cv/synth.py --split train --n 4000        # -> data/cv/synth/train/{images,labels,index.csv}; continues after a stop
     python cv/synth.py --split val --sheet sheet.png # contact sheet of that split
+    python cv/synth.py --arm --split train --n 900   # -> data/cv/arm/train: the camera on the simulated arm
 
 Every picture is its own random room: a wall with a window and / or a whiteboard (10 % have neither) between pictures, doors,
 TVs and cupboards, seen by a D435i colour camera 0.4-2.5 m away, often with the squeegee tool in view as on the arm.
 World frame of these rooms: x to the right along the wall, y into the wall (its face is y = 0, the room is y < 0), z up.
 Set LIBGL_ALWAYS_SOFTWARE=1 to render on the CPU (as fast, the GPU stays free).
 """
-import argparse, csv, io, math, multiprocessing, os, sys
+import argparse, csv, io, math, multiprocessing, os, sys, tempfile
 from pathlib import Path
 
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -20,6 +21,7 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
 import generate  # noqa: E402
+from make_scene import make_scene  # noqa: E402
 from classes import BACKGROUND, BOARD_FRAME, BOARD_SURFACE, HEIGHT, WIDTH, WINDOW_FRAME, WINDOW_GLASS, overlay  # noqa: E402
 
 # --------------------------------------------------------------------------------------
@@ -29,6 +31,7 @@ COLOUR_FOV_V = math.radians(42.5)       # D435i colour stream, 69.4 x 42.5 deg a
 # class of a geom = the first prefix its name starts with, anything else is background; also fits the arm scenes in mjcf/
 GEOM_CLASSES = (("glass", WINDOW_GLASS), ("frame_", WINDOW_FRAME), ("board_frame", BOARD_FRAME), ("board_surface", BOARD_SURFACE))
 HIDDEN_GROUP = 5                        # geom group the glass is moved to while the depth is rendered
+HOME_Q = np.array([-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69])       # the arm looks at the surface, as home_q in poc.yaml
 _renderer = None                        # (model, Renderer, geom classes): several renderers in one process give garbage frames
 
 
@@ -616,10 +619,48 @@ def make_example(seed):
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     rgb, depth, label = render_rgbd(model, data, "colour")
-    row = dict(kind=str(kind), tool=int(tool), **view,
-               window=round(float(np.isin(label, (WINDOW_FRAME, WINDOW_GLASS)).mean()), 4),
-               board=round(float(np.isin(label, (BOARD_FRAME, BOARD_SURFACE)).mean()), 4))
-    return photo_effects(rng, rgb, label), depth, label, row
+    return photo_effects(rng, rgb, label), depth, label, dict(kind=str(kind), tool=int(tool), **view, **shares(label))
+
+
+def shares(label):
+    return dict(window=round(float(np.isin(label, (WINDOW_FRAME, WINDOW_GLASS)).mean()), 4),
+                board=round(float(np.isin(label, (BOARD_FRAME, BOARD_SURFACE)).mean()), 4))
+
+
+def make_arm_example(seed):
+    """The same from the camera on the arm in a random make_scene: close, rolled, the tool in view, as sim_camera shows it.
+
+    Half of the pictures have the plain look of the simulation, the others random colours, light and photo effects.
+    """
+    rng = np.random.default_rng([seed, 1])
+    kind = pick(rng, "window", "board")
+    with tempfile.TemporaryDirectory() as folder:
+        model = mujoco.MjModel.from_xml_path(make_scene(
+            folder, kind, distance=rng.uniform(0.55, 0.95), width=rng.uniform(0.45, 1.3), height=rng.uniform(0.45, 1.3),
+            center_height=rng.uniform(0.3, 0.6), offset_y=rng.uniform(-0.15, 0.15), yaw_deg=rng.uniform(-15, 15),
+            tilt_deg=rng.uniform(-5, 5)).mjcf)
+    plain = rng.random() < 0.5
+    if not plain:
+        frame, wall = colour(rng, 0.1, 1.0), colour(rng, 0.2, 0.95)
+        for i in range(model.ngeom):
+            name = model.geom(i).name
+            if name.startswith(("frame_", "board_frame")):
+                model.geom_rgba[i, :3] = frame
+            elif name in ("wall", "sill", "stand"):
+                model.geom_rgba[i, :3] = wall if name == "wall" else colour(rng, 0.2, 1.0)
+            elif name == "glass":
+                model.geom_rgba[i] = (*colour(rng, 0.8, 1.0, 0.05), 1) if kind == "board" else (*colour(rng, 0.4, 1.0), rng.uniform(0.03, 0.4))
+        model.mat_rgba[model.material("grid").id, :3] = rng.uniform(0.3, 3.0, 3)
+        model.light_dir[0] = rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, -0.3)
+        model.vis.headlight.diffuse[:] = rng.uniform(0.2, 0.8)
+        model.vis.headlight.ambient[:] = rng.uniform(0.1, 0.5)
+    data = mujoco.MjData(model)
+    label = np.zeros(1)
+    while (label > 0).mean() < 0.15 or np.isin(label, (WINDOW_FRAME, BOARD_FRAME)).mean() < 0.01:       # without an edge it could be a wall
+        data.qpos[:7] = HOME_Q + rng.uniform(-1, 1, 7) * (0.4, 0.3, 0.4, 0.3, 0.5, 0.4, 3.1)
+        mujoco.mj_forward(model, data)
+        rgb, depth, label = render_rgbd(model, data, "depth_camera")
+    return rgb if plain else photo_effects(rng, rgb, label), depth, label, dict(kind=kind, plain=int(plain), **shares(label))
 
 
 # --------------------------------------------------------------------------------------
@@ -629,8 +670,8 @@ FIRST_SEED = dict(train=0, val=1_000_000, test=2_000_000)
 
 
 def write_example(job):
-    seed, folder = job
-    rgb, _, label, row = make_example(seed)
+    seed, folder, make = job
+    rgb, _, label, row = make(seed)
     name = f"{seed:07d}"
     buf = io.BytesIO()                                                  # JPEG artefacts of different strength
     Image.fromarray(rgb).save(buf, "JPEG", quality=70 + seed % 26)
@@ -639,13 +680,13 @@ def write_example(job):
     return dict(name=name, **row)
 
 
-def write_split(folder, split, n, workers):
+def write_split(folder, split, n, workers, make):
     for d in ("images", "labels"):
         (folder / d).mkdir(parents=True, exist_ok=True)
     index = folder / "index.csv"
     done = {r["name"] for r in csv.DictReader(index.open())} if index.exists() else set()
     first = FIRST_SEED[split]
-    jobs = [(s, folder) for s in range(first, first + n) if f"{s:07d}" not in done]
+    jobs = [(s, folder, make) for s in range(first, first + n) if f"{s:07d}" not in done]
     # a new process for every picture: one renderer each
     with multiprocessing.get_context("fork").Pool(workers, maxtasksperchild=1) as pool, index.open("a", newline="") as f:
         for i, row in enumerate(pool.imap(write_example, jobs, chunksize=1)):
@@ -677,10 +718,12 @@ if __name__ == "__main__":
     ap.add_argument("--split", choices=FIRST_SEED, required=True)
     ap.add_argument("--n", type=int, default=300, help="pictures in the split")
     ap.add_argument("--workers", type=int, default=3)
-    ap.add_argument("--out", type=Path, default=ROOT / "data" / "cv" / "synth")
+    ap.add_argument("--arm", action="store_true", help="pictures of the camera on the simulated arm instead of rooms")
+    ap.add_argument("--out", type=Path, help="default: data/cv/synth, with --arm data/cv/arm")
     ap.add_argument("--sheet", help="only write a contact sheet of the split to this file")
     args = ap.parse_args()
+    out = (args.out or ROOT / "data" / "cv" / ("arm" if args.arm else "synth")) / args.split
     if args.sheet:
-        contact_sheet(args.out / args.split, args.sheet)
+        contact_sheet(out, args.sheet)
     else:
-        write_split(args.out / args.split, args.split, args.n, args.workers)
+        write_split(out, args.split, args.n, args.workers, make_arm_example if args.arm else make_example)

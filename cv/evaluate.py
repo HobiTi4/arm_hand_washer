@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How good the segmentation model is, on the synthetic and on the real pictures of data/cv.
+"""How good the segmentation model is, on the synthetic, the simulated arm's and the real pictures of data/cv.
 
     python cv/evaluate.py --model surface_seg.onnx                       # tables for the test pictures (needs onnxruntime, no GPU)
     python cv/evaluate.py --model surface_seg.onnx --sheet /tmp/sheets   # and pictures of the real test photos, worst first
@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWS = {"0 deg": (0, False), "63 deg": (63, False), "180 deg": (180, False), "close, 63 deg": (63, True)}      # roll, close
+ARM_VIEWS = {"as seen": (0, False), "180 deg": (180, False)}        # the arm's camera is close and rolled already
 FILL = (124, 116, 104)                              # empty corners of a rolled picture: the ImageNet mean, 0 after normalisation
 MIN_SHARE = 0.03                                    # a window / board is "seen" when it covers this share of the picture
 KINDS = ("background", "window", "board")
@@ -30,8 +31,8 @@ def load(data, source, split):
     with open(folder / "index.csv", newline="") as f:
         rows = list(csv.DictReader(f))
     for r in rows:
-        name = r["image_id"] if "image_id" in r else r["name"]          # real / synthetic
-        r.update(id=name, image=folder / "images" / f"{name}.jpg", label=folder / "labels" / f"{name}.png")
+        name = r["image_id"] if "image_id" in r else r["name"]          # real / rendered
+        r.update(id=name, source=source, image=folder / "images" / f"{name}.jpg", label=folder / "labels" / f"{name}.png")
     return rows
 
 
@@ -84,14 +85,14 @@ def iou(c):
 def measure(predict, rows, views):
     """Runs predict(rgb) -> class image over the pictures; views[i] = roll, close of picture i. Close views take turns with the corners.
 
-    -> the 5 x 5 confusion (synthetic pictures only, None for real ones) and one dict per picture: id, kind, view, confusion (3 x 3).
+    -> the 5 x 5 confusion (rendered pictures only, None for real ones) and one dict per picture: id, kind, view, confusion (3 x 3).
     """
     exact, pictures = np.zeros((5, 5), np.int64), []
     for n, (r, (roll, close)) in enumerate(zip(rows, views, strict=True)):
         seen = roll, n % 4 if close else None
         rgb, label = view(Image.open(r["image"]), Image.open(r["label"]), *seen)
         predicted = predict(rgb)
-        if "image_id" not in r:
+        if r["source"] != "real":
             exact += confusion(label, predicted, 5)
         pictures.append({"id": r["id"], "kind": r["kind"], "view": seen, "confusion": kind_confusion(label, predicted), "row": r})
     return (exact if exact.any() else None), pictures
@@ -162,14 +163,17 @@ if __name__ == "__main__":
     a = ap.parse_args()
     predict = onnx_predictor(a.model)
 
-    synth, real = load(a.data, "synth", a.split), load(a.data, "real", a.split)
-    exact, kinds, pictures = {}, {}, {}
+    for source, title, views in (("synth", "synthetic rooms", VIEWS), ("arm", "camera on the simulated arm", ARM_VIEWS)):
+        rows, columns = load(a.data, source, a.split), {}
+        for name, v in views.items():
+            c, _ = measure(predict, rows, [v] * len(rows))
+            columns[name] = dict(zip(NAMES, iou(c), strict=True)) | {"mean": iou(c).mean()}
+        print(f"IoU, {title}, {a.split} ({len(rows)} pictures)\n\n{table(columns)}\n")
+    real, columns, pictures = load(a.data, "real", a.split), {}, {}
     for name, v in VIEWS.items():
-        c, _ = measure(predict, synth, [v] * len(synth))
-        exact[name] = dict(zip(NAMES, iou(c), strict=True)) | {"mean": iou(c).mean()}
         _, pictures[name] = measure(predict, real, [v] * len(real))
-        kinds[name] = summary(pictures[name])
-    print(f"IoU, synthetic {a.split} ({len(synth)} pictures)\n\n{table(exact)}\n\nReal {a.split} ({len(real)} photos)\n\n{table(kinds)}\n")
+        columns[name] = summary(pictures[name])
+    print(f"Real {a.split} ({len(real)} photos)\n\n{table(columns)}\n")
 
     rgb = view(Image.open(real[0]["image"]), Image.open(real[0]["label"]))[0]
     for threads in (1, 4):
