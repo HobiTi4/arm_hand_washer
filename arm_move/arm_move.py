@@ -27,7 +27,7 @@ JOINT_SPEED = 0.35       # [rad/s] of any joint
 LIMIT_MARGIN = 0.05      # [rad] to the joint limits
 GUARD_SILENT = 1.0       # [s] without a sign of life of arm_guard.py: no motion
 CHECK_STEP = 0.02        # [rad] between the poses that MoveIt checks
-SETUP = "/tmp/arm_move.yaml"         # written by arm.launch.py
+SETUP = "/data/log/arm_setup.yaml"   # written by arm.launch.py
 DATA = "/data"
 LOG = DATA + "/log/arm_launch.log"   # of arm.launch.py, written by move.sh
 NUMBER = r"\d+(?:\.\d+)?"
@@ -256,7 +256,9 @@ class Prompt:
     def play(self, words):
         if not words or len(words) > 2 or (len(words) == 2 and not re.fullmatch("[1-9][0-9]?", words[1])):
             raise ValueError("play FILE [TIMES], at most 99 times")
-        with open(os.path.join(DATA, words[0])) as f:
+        if not re.fullmatch(r"[\w-]+(\.\w+)?", words[0]):
+            raise ValueError("the name of a file in ~/arm_wipe, without a folder")
+        with open(os.path.join(DATA, os.path.basename(words[0]))) as f:
             self.move(f.read().splitlines() * int(words[1] if len(words) == 2 else 1))
 
     def move(self, lines):

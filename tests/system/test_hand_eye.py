@@ -1,10 +1,13 @@
 """Calibration of the camera on the arm with synthetic views of a ChArUco board. Here because it needs OpenCV, which only the image has."""
-import cv2
 import numpy as np
 import pytest
 import simlib
-from hand_eye import DICTIONARIES, OWN, Board, calibrate, calibrate_arm, markers_in
 from window_washer.safety import SafetyModel
+
+cv2 = pytest.importorskip("cv2")
+if not hasattr(getattr(cv2, "aruco", None), "CharucoBoard_create"):
+    pytest.skip("needs the OpenCV 4.6 of the image", allow_module_level=True)
+from hand_eye import DICTIONARIES, OWN, Board, calibrate, calibrate_arm, markers_in  # noqa: E402
 
 K = np.array([[919.0, 0, 641], [0, 919, 362], [0, 0, 1]])
 CAMERA = cv2.Rodrigues(np.array([0.03, -0.06, 0.05]))[0], np.array([-0.04, -0.105, -0.012])        # on the flange, as on the real arm

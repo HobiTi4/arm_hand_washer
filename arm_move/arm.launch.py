@@ -13,7 +13,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.logging import launch_config
 from launch_ros.actions import Node
 
-SETUP = "/tmp/arm_move.yaml"        # read by arm_move.py
+SETUP = "/data/log/arm_setup.yaml"  # read by arm_move.py and arm_guard.py; move.sh removes the old one
 _spec = importlib.util.spec_from_file_location(
     "wipe_launch", os.path.join(get_package_share_directory("window_washer"), "launch", "wipe.launch.py"))
 wipe = importlib.util.module_from_spec(_spec)

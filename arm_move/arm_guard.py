@@ -142,7 +142,7 @@ def main():
     from std_msgs.msg import String
     from window_washer.topics import STOP_TOPIC, TRAJECTORY_ACTION
 
-    setup_file = "/tmp/arm_move.yaml"                          # written by arm.launch.py
+    setup_file = "/data/log/arm_setup.yaml"                    # written by arm.launch.py
     while not os.path.exists(setup_file):
         time.sleep(0.2)
     with open(setup_file) as f:

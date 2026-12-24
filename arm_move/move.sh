@@ -32,6 +32,8 @@ program=arm_move.py
 [[ "${1:-}" != ui ]] || { program=arm_ui.py; shift; }
 [[ "${1:-}" != search ]] || { program=arm_search.py; shift; }
 log=/data/log/arm_launch.log
+rm -f /data/log/arm_setup.yaml                                # of the run before: the others wait for the new one
+: > "$log"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1                # small matrices: more threads only disturb the others
 eyes=() eye_cores=() arm_cores=()
 if [[ $program == arm_search.py && $(nproc) -ge 8 ]]; then     # the arm must not wait for the pictures

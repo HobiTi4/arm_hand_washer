@@ -138,8 +138,10 @@ OFFSETS = slice(1, 6)    # joints 2..6: joint 1 only turns the base and joint 7 
 
 
 def calibrate_arm(sets, K, board, fk):
-    """Camera on the flange and the zero offsets of the arm's joints. The arm of 24 Dec 2026 was up to 2.4 deg off in joints 3, 4 and 6;
-    without them the pictures disagreed by 2.4 px, with them by 0.9 px, also in pictures that were not used for the fit.
+    """Camera on the flange and offsets of the arm's joints 2-6 with which our model of the arm explains the pictures.
+
+    On 24 Dec 2026 they took the error from 2.4 to 0.9 px, also in a second set of pictures of the same board. But at a window, in other
+    poses, they made it worse (0.9 instead of 0.4 deg): they stand for something not understood yet and count only near the board.
 
     sets: [[(q (7,), view)]], the board stands still within each set; fk(q) -> (R, p) of the flange.
     Returns ((R, p) of the camera, offsets (7,) [rad], report): the flange really is at fk(q + offsets). ValueError if it does not fit."""
