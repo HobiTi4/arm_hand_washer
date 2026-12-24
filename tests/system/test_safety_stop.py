@@ -109,9 +109,17 @@ def test_stops_cancel_the_motion_without_an_executor(ros, running):
         assert result.done() and result.result().status == GoalStatus.STATUS_CANCELED and moved_since(t0) < 0.03
 
         states.publish(String(data="STOPPED: window"))         # 4. acknowledged: motions are possible again
+        windows.publish(to_msg(WINDOW))
         spin(0.3)
+        states.publish(String(data="TRANSFER"))
         result = turn(1.0)
         assert not result.done() and moved_since(track[-1][0] - 0.5) > 0.02
+
+        stops.clear()                                          # 5. the scenario died and is started again: IDLE, but the
+        t0 = time.monotonic()                                  #    controller still runs the old motion
+        states.publish(String(data="IDLE"))
+        took["restarted scenario"] = time_to_stop(t0)
+        assert result.done() and result.result().status == GoalStatus.STATUS_CANCELED and stops == []
         print("arm at rest after [s]:", {k: round(v, 3) for k, v in took.items()})
         assert max(took.values()) < 0.3
     finally:

@@ -3,7 +3,8 @@
 The rules are in safety.Watchdog, the limits in config/poc.yaml. An alarm is published on /wipe/stop about ten times a
 second until the run is no longer in a moving state (STOPPED). With every alarm, and with every stop that another node
 publishes, this node cancels all goals of the trajectory controller itself, so that a crashed scenario or executor cannot
-keep the arm moving. The arm then holds its position.
+keep the arm moving. It does so, too, when the state says that the arm no longer moves: a restarted scenario says IDLE while
+the controller may still run the motion of the old one. The arm then holds its position.
 
 This is a program on a normal computer: it does NOT replace the emergency stop, and the last line of defence is the
 collision detection of the arm's own controller. A person at the emergency stop is always needed.
@@ -98,6 +99,8 @@ class SafetyMonitor(Node):
             return
         self.sent = None
         self.get_logger().info(f"{'watching' if self.dog.active else 'not watching'} (state '{msg.data}')")
+        if was_active:
+            self.cancel_motion()                               # nothing is running now, unless the state is wrong
         if self.dog.active and not self.dog.has_force:
             self.get_logger().error("THE ARM STARTS WITHOUT FORCE DATA: the contact force is NOT limited"
                                     f"{', a lane with contact will be stopped' if self.dog.contact_run else ' (dry run)'}")
@@ -132,7 +135,7 @@ class SafetyMonitor(Node):
             return
         if not self.dog.has_force:
             self.get_logger().error(f"NO FORCE DATA on {WRENCH_TOPIC}: the contact force is NOT limited. Is contact_monitor running "
-                                    "and does the arm report joint torques (effort in /joint_states)?", throttle_duration_sec=30.0)
+                                    "and zeroed, and does the arm report joint torques (effort in /joint_states)?", throttle_duration_sec=30.0)
         if self.dog.state is None:
             self.get_logger().error(f"nothing on {STATE_TOPIC}: the arm is not being watched", throttle_duration_sec=30.0)
 
