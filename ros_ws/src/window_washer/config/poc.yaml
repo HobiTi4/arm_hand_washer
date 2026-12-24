@@ -15,3 +15,29 @@
     max_tcp_speed: 0.05           # [m/s] in lanes and transfers alike: the limit of the first runs on the real arm
     max_contact_force: 35.0       # [N] on the estimated normal force
     max_window_jump: 0.01         # largest distance [m] a corner of /window may move during a run
+    # --- window_gate: which results of perception become /window (window_manual checks sizes and position the same way)
+    window_min_size: 0.3          # width and height of the surface
+    window_max_size: 2.5
+    window_min_distance: 0.3      # horizontal distance from the arm base axis to the surface
+    window_max_distance: 1.5
+    window_max_tilt_deg: 20.0     # largest angle between the surface's up axis and the vertical
+    window_max_normal_deg: 65.0   # largest angle between its normal and the direction from its centre to the arm base
+    window_max_center_height: 0.9 # centre above or below the underside of the arm's base plate (NOT the floor)
+    window_results: 30            # at least this many results are needed ...
+    window_agree_share: 0.6       # ... and this share of them must agree within the next four limits
+    window_agree_distance: 0.01   # along the normal: 1 mm of error is about 4 N of contact force
+    window_agree_position: 0.03   # along the surface
+    window_agree_angle_deg: 3.0
+    window_agree_size: 0.04       # width and height
+    window_max_spread: 0.003      # standard deviation along the normal of those that agree: refuses two planes close together
+    window_max_age: 60.0          # older results do not count
+    # --- window_manual: the surface measured by hand, if the camera does not work. Metres, degrees. Left and right as seen
+    # from the robot. .nan = not measured yet: the node refuses to publish. Write 0.0 where it is really 0.
+    manual_kind: ""               # "window" or "board"
+    manual_distance: .nan         # centre of the surface: ahead of the axis of joint 1 (link_base +x)
+    manual_offset_left: .nan      # centre of the surface: to the left of that axis; negative = to the right
+    manual_center_height: .nan    # centre of the surface: above the underside of the arm's base plate, NOT the floor; negative = below
+    manual_width: .nan            # visible glass, or the board inside its frame
+    manual_height: .nan
+    manual_yaw_deg: .nan          # > 0: the left edge is closer to the robot than the right one
+    manual_tilt_deg: .nan         # > 0: the top edge is closer to the robot than the bottom one
