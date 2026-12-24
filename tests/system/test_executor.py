@@ -177,8 +177,7 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
     monkeypatch.setattr(arm, "_max_arm_speed", 0.05)                    # the value of poc.yaml, for every part of the arm
     slow = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
     parts = commanded_speed(lambda q: arm._kin.path(q)[2], slow)
-    print(f"elbow, tool and camera at most {1000 * parts:.1f} mm/s; "
-          f"{executor._duration(slow):.0f} s instead of {executor._duration(trajectory):.0f} s")
+    print(f"elbow, tool and camera at most {1000 * parts:.1f} mm/s, {executor._duration(slow):.0f} s")
     assert parts <= 0.05
     print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
     assert len(gaps) >= executor.GOOD_PLANS and min(gaps) > 0.01    
