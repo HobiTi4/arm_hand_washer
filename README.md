@@ -6,8 +6,12 @@
 |---|---|
 | [`sim/xarm7_window_head/`](sim/xarm7_window_head/) | Модель: xArm7 з друкованим скребком (STL), URDF/MJCF, сцена з вікном у MuJoCo |
 | [`ros_ws/src/`](ros_ws/src/) | Пакети ROS 2. `window_washer_description` — меш інструмента, TCP і запуск MoveIt поверх xarm_ros2. `window_washer_msgs` — спільні повідомлення (вікно). [`window_washer`](ros_ws/src/window_washer/) — вузли й бібліотеки |
+| [`arm_move/`](arm_move/) | Рухати справжню руку: команди, кнопки, калібрування камери, пошук вікна, стопер колізій |
+| [`camera_test/`](camera_test/) | Що бачить камера; запис кадрів |
 | [`docker/`](docker/) | Образ ROS 2 Jazzy + MoveIt 2 + xarm_ros2 |
 | [`tests/`](tests/) | pytest |
+
+**Продовжуєте роботу? Почніть з [docs/HANDOVER.md](docs/HANDOVER.md):** що працює, що ми знаємо про руку і що далі.
 
 ## Запуск готової програми
 
