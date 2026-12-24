@@ -1,0 +1,55 @@
+# RViz during a run: the arm, what MoveIt avoids and the plan. On purpose without the MotionPlanning panel: its Execute button
+# moves the arm past the scenario and the safety checks.
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Color: 160; 160; 164
+      Alpha: 0.5
+    - Class: moveit_rviz_plugin/PlanningScene
+      Name: Arm and obstacles
+      Enabled: true
+      Planning Scene Topic: /monitored_planning_scene
+      Robot Description: robot_description
+      Scene Geometry:
+        Scene Alpha: 0.5
+        Show Scene Geometry: true
+      Scene Robot:
+        Robot Alpha: 1
+        Show Robot Visual: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Plan
+      Enabled: true
+      Topic:
+        Value: /wipe/plan_markers
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: link_base
+    Frame Rate: 15
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Distance: 3
+      Pitch: 0.35
+      Yaw: 3.8
+      Focal Point:
+        X: 0.4
+        Y: 0
+        Z: 0.3
+Window Geometry:
+  Width: 1200
+  Height: 800
