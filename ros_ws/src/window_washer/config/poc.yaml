@@ -41,3 +41,7 @@
     manual_height: .nan
     manual_yaw_deg: .nan          # > 0: the left edge is closer to the robot than the right one
     manual_tilt_deg: .nan         # > 0: the top edge is closer to the robot than the bottom one
+    # A frozen computer must not make the arm jump (stall_guard.py): the controller aborts a motion when the arm is further behind
+    # than this much of its fastest part. Raise it only if goals abort at once in the dry run on the real arm: its own lag is
+    # not measured.
+    max_lag: 0.15                 # [s]
