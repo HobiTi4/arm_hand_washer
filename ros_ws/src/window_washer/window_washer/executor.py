@@ -50,6 +50,7 @@ from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
 GROUP = "xarm7"                  # MoveIt planning group
 STALE_AFTER = 0.3                # [s] joint states older than this: the arm's position is unknown
+LATE, EXCUSE = 0.1, 0.15         # [s] a loop of 0.02 s that took LATE: this process was stalled, see _run
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
@@ -127,11 +128,10 @@ class ArmExecutor:
                     raise ArmError(f"not ready after {timeout:g} s: {e}") from e
             time.sleep(0.2)
 
-    def current_q(self, stalled=0.0):
-        """Measured joint1..joint7 [rad]; ArmError if the last joint state is older than STALE_AFTER, not counting the
-        `stalled` seconds in which this process itself did not run."""
+    def current_q(self):
+        """Measured joint1..joint7 [rad]; ArmError if the last joint state is older than STALE_AFTER."""
         stamp, q = self._joints
-        age = time.monotonic() - stamp - stalled
+        age = time.monotonic() - stamp
         if age > STALE_AFTER:
             raise ArmError("no joint states" + (f" for {age:.2f} s" if q is not None else " received yet"))
         return q
@@ -411,17 +411,21 @@ class ArmExecutor:
             raise ArmError(f"{what}: rejected by the controller")
         done, result = threading.Event(), handle.get_result_async()
         result.add_done_callback(lambda _: done.set())
-        tick, heard, stalled = time.monotonic(), 0.0, 0.0
+        tick, heard, excused_until = time.monotonic(), 0.0, None
         deadline = tick + _duration(trajectory) + 3.0
         try:
             while not done.wait(0.02):
                 self._check_not_stopped(what)
-                # this loop late by > 50 ms: the computer did not run this process, that time is no silence of the arm
-                if self._joints[0] != heard:
-                    heard, stalled = self._joints[0], 0.0
+                # If this loop is late the computer did not run this process, and the joint states are waiting: they get
+                # EXCUSE to come in. Once until a new one has come, so a slow computer never hides an arm that is silent.
                 now = time.monotonic()
-                tick, stalled = now, stalled + max(0.0, now - tick - 0.05)
-                self.current_q(stalled)
+                if self._joints[0] != heard:
+                    heard, excused_until = self._joints[0], None
+                if now - tick > LATE and excused_until is None:
+                    excused_until = now + EXCUSE
+                tick = now
+                if excused_until is None or now > excused_until:
+                    self.current_q()
                 if time.monotonic() > deadline:
                     raise ArmError(f"{what}: not finished 3 s after its planned end")
             self._check_not_stopped(what)

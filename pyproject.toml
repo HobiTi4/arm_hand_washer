@@ -12,4 +12,3 @@ addopts = "-p no:launch_ros -p no:launch_testing -p no:ament_lint -p no:ament_fl
 # a test that hangs prints where and ends the run, instead of blocking CI for hours
 faulthandler_timeout = 600
 faulthandler_exit_on_timeout = true
-markers = ["timing: measures real time against a tight limit; repeated up to 2 times if it fails (conftest.py)"]

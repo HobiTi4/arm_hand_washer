@@ -7,3 +7,5 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "sim" / "xarm7_window_head" / "scripts"), str(ROOT / "ros_ws" / "src" / "window_washer"), str(ROOT / "cv")]
+sys.path.append(str(ROOT / "ros_ws" / "src" / "window_washer" / "test"))
+from timing_repeat import pytest_configure, pytest_runtest_protocol  # noqa: E402, F401  (tests marked `timing`)
