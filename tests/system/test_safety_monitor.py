@@ -92,6 +92,7 @@ def arm(ros):
     stop(arm.proc)
 
 
+@pytest.mark.timing
 def test_clean_run_then_every_fault(arm):
     lane = make_lane(-0.255, v_bottom=0.2)
     mid = float(lane.t[lane.wiping][0]) + 4.0                  # the blade moves at ~35 mm/s on the glass
