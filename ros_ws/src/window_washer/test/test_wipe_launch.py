@@ -174,6 +174,7 @@ def test_a_board_a_folder_of_make_scene_and_the_simulated_camera(tmp_path):
     assert p["scene_objects"].parameters["scene_file"] == f"{DESCRIPTION}/config/board_scene.yaml"
     assert "window_source" not in p and "realsense2_camera_node" not in p
     assert p["perception"].parameters["segmentation"] == "oracle"
+    assert {name for name in p if p[name].required} == REQUIRED | {"sim_camera", "perception", "window_gate"}
     assert would_start(window="camera", segmentation="onnx")["perception"].parameters["segmentation"] == "onnx"
 
     for name in ("scene.xml", "window.yaml", "surroundings.yaml"):
