@@ -1,4 +1,4 @@
-# RViz during a run: the arm, what MoveIt avoids and the plan. On purpose without the MotionPlanning panel: its Execute button
+# RViz during a run: the arm, what MoveIt avoids and the plan, beside it what the camera sees. On purpose without the MotionPlanning panel: its Execute button
 # moves the arm past the scenario and the safety checks.
 Panels:
   - Class: rviz_common/Displays
@@ -30,6 +30,15 @@ Visualization Manager:
         Durability Policy: Transient Local
         History Policy: Keep Last
         Reliability Policy: Reliable
+    - Class: rviz_default_plugins/Image
+      Name: Camera
+      Enabled: true
+      Topic:
+        Value: /perception/image
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -51,5 +60,11 @@ Visualization Manager:
         Y: 0
         Z: 0.3
 Window Geometry:
-  Width: 1200
-  Height: 800
+  Camera:
+    collapsed: false
+  Displays:
+    collapsed: false
+  Width: 1600
+  Height: 900
+  # Qt's own format: the panel "Camera" docked to the right of the 3D view. To change it: arrange the panels, File > Save Config As
+  QMainWindow State: 000000ff00000000fd00000002000000000000010400000352fc0200000001fb000000100044006900730070006c0061007900730100000000000003520000001700ffffff000000010000029400000352fc0200000001fb0000000c00430061006d0065007200610100000000000003520000001700ffffff0000029c0000035200000004000000040000000800000008fc00000000
