@@ -97,9 +97,10 @@ def border_step(grey, label):
     return np.abs(grey[:, 3:] - grey[:, :-3])[borders]
 
 
-def test_dataset_files_and_resuming(tmp_path):
+@pytest.mark.parametrize("arm", [(), ("--arm",)], ids=["rooms", "arm"])
+def test_dataset_files_and_resuming(tmp_path, arm):
     def run(n):
-        subprocess.run([sys.executable, ROOT / "cv" / "synth.py", "--split", "test", "--n", str(n), "--workers", "2", "--out", tmp_path],
+        subprocess.run([sys.executable, ROOT / "cv" / "synth.py", "--split", "test", "--n", str(n), "--workers", "2", "--out", tmp_path, *arm],
                        check=True, env=ENV, timeout=120)
         return list(csv.DictReader((tmp_path / "test" / "index.csv").open()))
 
