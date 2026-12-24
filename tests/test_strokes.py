@@ -102,6 +102,15 @@ def test_approach_and_retract_are_off_the_glass_along_the_normal(win):
         assert local(win, end.position)[2] == pytest.approx(-depth)
 
 
+@pytest.mark.parametrize("win", WINDOWS)
+@pytest.mark.parametrize("off", [0.01, 0.05])
+def test_dry_run_stays_off_the_glass(win, off):
+    """press_depth < 0: the whole stroke is in front of the glass, approach and retract never closer than the lane."""
+    for stroke in wipe_strokes(win, press_depth=-off, approach_dist=0.02):
+        gaps = [local(win, w.position)[2] for w in stroke]
+        assert gaps == pytest.approx([max(off, 0.02), off, off, max(off, 0.02)])
+
+
 def test_default_press_depth_is_5mm():
     win = WINDOWS[0]
     for w in (w for s in wipe_strokes(win) for w in s if w.in_contact):
@@ -113,7 +122,6 @@ def test_default_press_depth_is_5mm():
     dict(width=0.8, height=0.04),                            # not taller than 2 margins
     dict(width=0.8, height=1.0, overlap=0.25),               # overlap as long as the blade
     dict(width=0.8, height=1.0, overlap=-0.01),
-    dict(width=0.8, height=1.0, press_depth=-0.001),
     dict(width=0.8, height=1.0, approach_dist=0.0),
     dict(width=0.8, height=1.0, blade_length=0.0),
     *(dict(width=0.8, height=1.0, **{name: math.nan})

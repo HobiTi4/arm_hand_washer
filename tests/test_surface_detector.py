@@ -3,8 +3,9 @@ import classes
 import numpy as np
 import pytest
 from PIL import Image
-from window_washer.surface_detector import SurfaceDetector, View, segment_upright
+from window_washer.surface_detector import NotFound, SurfaceDetector, View, fit_plane, segment_upright
 from window_washer.window import Window
+from window_washer.window_error import axis_angle_matrix
 
 LIP, BAR = 0.015, 0.05
 K = (463.0, 463.0, 319.5, 179.5)
@@ -16,13 +17,15 @@ def make_window(yaw=0.1, kind="window"):
     return Window(np.array([0.8, 0.05, 0.45]), np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ RIGHT, 0.8, 1.0, kind=kind)
 
 
-def picture(w, position, target, posts=(), behind=0.0):
+def picture(w, position, target, posts=(), behind=0.0, lip=LIP, step=None, neighbour=None, up=1):
     """View from `position` towards `target` (link_base) of the window w: glass without depth (or `behind` metres behind it),
-    frame bars LIP in front of it, vertical posts (u0, u1) like the frame. A board has depth."""
+    frame bars `lip` in front of it, vertical posts (u0, u1) like the frame. A board has depth. step = (width, depth): the frame is a
+    strip of that width around the glass and an outer frame `depth` further back. neighbour: height above the frame of another
+    frame-like thing to the right. up = -1: the camera is upside down."""
     position = np.asarray(position, float)
     z = np.asarray(target, float) - position
     z /= np.linalg.norm(z)
-    x = np.cross(z, [0, 0, 1.0])
+    x = np.cross(z, [0, 0, up])
     x /= np.linalg.norm(x)
     R = np.column_stack([x, np.cross(z, x), z])
     v, u = np.mgrid[:360, :640]
@@ -39,16 +42,27 @@ def picture(w, position, target, posts=(), behind=0.0):
             free &= (a < lo) | (a > hi)
         return free
 
-    t_front, a, b = hit(LIP)
-    front = (abs(a) < w.width / 2 + BAR) & (abs(b) < w.height / 2 + BAR) & ~surface(a, b)
+    def bars(a, b, width):
+        return (abs(a) < w.width / 2 + width) & (abs(b) < w.height / 2 + width)
+
+    t_front, a, b = hit(lip)
+    front = bars(a, b, step[0] if step else BAR) & ~surface(a, b)
     t_glass, a2, b2 = hit(0.0)
     glass = surface(a, b) & surface(a2, b2)
     side = surface(a, b) & ~glass                               # the inner side of a bar
     frame_id, glass_id = ((classes.WINDOW_FRAME, classes.WINDOW_GLASS) if w.kind == "window"
                           else (classes.BOARD_FRAME, classes.BOARD_SURFACE))
-    label = np.select([front | side, glass], [frame_id, glass_id], 0).astype(np.uint8)
+    others = np.zeros_like(front)
+    t_others = np.zeros_like(t_front)
+    if step:
+        t_others, a3, b3 = hit(lip - step[1])
+        others = bars(a3, b3, BAR) & ~bars(a3, b3, step[0]) & ~front & ~side & ~glass
+    if neighbour is not None:
+        t_others, a3, b3 = hit(lip + neighbour)
+        others = (a3 > w.width / 2 + BAR + 0.05) & (a3 < w.width / 2 + 0.6) & (abs(b3) < 0.6)
+    label = np.select([front | side, glass, others], [frame_id, glass_id, frame_id], 0).astype(np.uint8)
     on_surface = t_glass if w.kind == "board" else hit(-behind)[0] if behind else 0.0
-    return View(label, np.select([front, glass], [t_front, on_surface], 0.0), K, R, position)
+    return View(label, np.select([front, glass, others], [t_front, on_surface, t_others], 0.0), K, R, position)
 
 
 CORNERS = [((0.0, y, 0.45 + z), (0.8, 0.05 + 1.1 * y, 0.45 + 1.1 * z)) for y in (-0.25, 0.25) for z in (-0.2, 0.2)]
@@ -126,6 +140,59 @@ def test_views_that_disagree_are_refused():
     assert window is None and "the views disagree by" in text
 
 
+@pytest.mark.parametrize("kind", ["window", "board"])
+@pytest.mark.parametrize("pitch", [-0.5, 0.5])
+def test_a_camera_tilted_on_its_mount_is_noticed(kind, pitch):
+    """Half a degree up or down puts the plane ~5 mm off. In every view the errors of opposite sides cancel, so the view as a whole
+    looks right. Camera positions and directions of view_poses (config/poc.yaml); the last two are upside down."""
+    poses = [((-0.11, -0.35, 0.67), (0.91, 0.21, 0.36), 1), ((-0.05, -0.45, 0.49), (0.73, 0.54, 0.42), 1), ((-0.13, -0.37, 0.43), (0.94, 0.21, 0.29), 1),
+             ((-0.14, -0.10, 0.77), (0.75, 0.03, -0.66), -1), ((-0.14, -0.08, 0.79), (0.89, 0.24, -0.39), -1)]
+    true = Window(np.array([0.75, 0.0, 0.45]), RIGHT, 0.8, 1.0, kind=kind)
+    views = [picture(true, p, np.add(p, d), up=up) for p, d, up in poses]
+    assert detect(views)[0] is not None
+    mount = axis_angle_matrix([1, 0, 0], np.radians(pitch))
+    window, text = detect([View(v.label, v.depth, K, v.R @ mount, v.p) for v in views])
+    assert window is None and "the views disagree by" in text
+
+
+def test_two_views_do_not_check_the_mount():
+    small = Window(np.array([0.8, 0.0, 0.45]), RIGHT, 0.5, 0.4)
+    views = [picture(small, (0.0, y, 0.45), (0.8, 0.0, 0.45)) for y in (0.0, 0.2, -0.2)]
+    window, text = detect(views[:2])
+    assert window is None and "only 2 views show enough of the frame" in text
+    assert detect(views)[0] is not None
+
+
+@pytest.mark.parametrize("width", [0.015, 0.025])
+def test_only_the_frame_next_to_the_glass_gives_the_plane(width):
+    true = make_window()
+    window, text = detect([picture(true, *c, step=(width, 0.02)) for c in CORNERS])      # the outer frame lies 2 cm further back
+    assert window is not None, text
+    assert np.abs((window.corners() - true.position) @ true.normal).max() < 0.0015
+    assert "frame 20-40 mm from the glass: -20" in text
+
+
+def test_another_frame_beside_the_window_does_not_count():
+    true = make_window()
+    window, text = detect([picture(true, *c, neighbour=0.004) for c in CORNERS])
+    assert window is not None, text
+    assert np.abs((window.corners() - true.position) @ true.normal).max() < 5e-4
+
+
+def test_a_slanted_edge_is_refused():
+    level = make_window()
+    slanted = Window(level.position, level.rotation @ axis_angle_matrix([0, 0, 1], np.radians(2)), 0.8, 1.0)
+    window, text = detect([picture(slanted, *c) for c in CORNERS])
+    assert window is None and "not straight, not level" in text
+
+
+def test_a_frame_that_is_not_flat_is_refused():
+    rng = np.random.default_rng(0)
+    points = rng.uniform(-0.5, 0.5, (3000, 3)) * [0, 1, 1] + rng.integers(0, 3, (3000, 1)) * [0.03, 0, 0] + [0.8, 0, 0]
+    with pytest.raises(NotFound, match="not flat"):
+        fit_plane(points, np.full(3000, 0.001), "frame")
+
+
 def test_depth_reveals_the_wrong_kind():
     board = [picture(make_window(kind="board"), *c) for c in CORNERS]
     window, text = detect([View(np.array([0, 1, 2, 1, 2], np.uint8)[v.label], v.depth, K, v.R, v.p) for v in board])
@@ -133,6 +200,15 @@ def test_depth_reveals_the_wrong_kind():
     curtain = [picture(make_window(), *c, behind=0.12) for c in CORNERS]
     assert detect(curtain)[0] is not None                       # depth behind the glass does not matter
     window, text = detect([View(np.array([0, 3, 4], np.uint8)[v.label], v.depth, K, v.R, v.p) for v in curtain])
+    assert window is None and "does not look like a board" in text
+
+
+def test_depth_reveals_the_wrong_kind_whatever_the_lip():
+    board = [picture(make_window(kind="board"), *c, lip=0.003) for c in CORNERS]        # 27 mm in front of the assumed glass
+    window, text = detect([View(np.array([0, 1, 2, 1, 2], np.uint8)[v.label], v.depth, K, v.R, v.p) for v in board], lip=0.03)
+    assert window is None and "looks like a board" in text
+    blind = [picture(make_window(), *c, behind=0.02) for c in CORNERS]
+    window, text = detect([View(np.array([0, 3, 4], np.uint8)[v.label], v.depth, K, v.R, v.p) for v in blind])
     assert window is None and "does not look like a board" in text
 
 

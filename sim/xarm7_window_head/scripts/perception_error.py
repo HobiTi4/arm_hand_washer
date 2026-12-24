@@ -3,7 +3,8 @@
 
     python3 perception_error.py                                   # exact labels ("oracle"), 24 windows and 24 boards
     python3 perception_error.py --model surface_seg.onnx          # the same with the trained segmentation
-    python3 perception_error.py --depth-scale 1.01 --mount-deg 1  # systematic errors of a real camera
+    python3 perception_error.py --depth-scale 1.01                # systematic errors of a real camera; also --mount-deg, --pitch-deg,
+                                                                  # --shift-mm: how the camera really sits on its bracket
     python3 perception_error.py --scene 1003 --picture out.png    # what the camera sees in one scene of the table
 
 Prints one line per scene and a summary. "normal" is the largest error of the surface along its normal, over the four corners: it
@@ -42,8 +43,9 @@ def random_scene(seed):
                 yaw_deg=rng.uniform(-10, 10), tilt_deg=rng.uniform(-3, 3))
 
 
-def look(m, d, q, rng, segment=None, depth_scale=1.0, mount=None):
-    """(View from the arm pose q with depth noise, colour image). mount: error of the camera's orientation on the flange (3x3)."""
+def look(m, d, q, rng, segment=None, depth_scale=1.0, mount=None, shift=0.0):
+    """(View from the arm pose q with depth noise, colour image). mount, shift: error of the camera's orientation on the flange (3x3)
+    and of its place, to the right in the picture [m], unknown to the detector."""
     d.qpos[:] = 0
     d.qpos[:7] = q
     mujoco.mj_forward(m, d)
@@ -54,10 +56,10 @@ def look(m, d, q, rng, segment=None, depth_scale=1.0, mount=None):
     R = B.T @ camera.xmat.reshape(3, 3) @ OPTICAL
     R = R if mount is None else R @ mount
     return View(segment(rgb, R) if segment else label, depth, synth.colour_intrinsics(), R,
-                B.T @ (camera.xpos - base.xpos)), rgb
+                B.T @ (camera.xpos - base.xpos) + shift * R[:, 0]), rgb
 
 
-def observe(scene, seed=0, model=None, frame_lip=None, depth_scale=1.0, mount_deg=0.0):
+def observe(scene, seed=0, model=None, frame_lip=None, depth_scale=1.0, mount_deg=0.0, pitch_deg=0.0, shift_mm=0.0):
     """Go through the view poses in make_scene(**scene) -> (true Window, [(view, rgb, detect() after it), ...]). Needs a process of
     its own: one renderer each."""
     rng = np.random.default_rng([seed, 1])
@@ -67,10 +69,10 @@ def observe(scene, seed=0, model=None, frame_lip=None, depth_scale=1.0, mount_de
         true = Window.from_yaml(paths.window)
     detector = SurfaceDetector(POC["frame_lip"] if frame_lip is None else frame_lip)
     segment = load_segmentation(model) if model else None
-    mount = axis_angle_matrix(rng.normal(size=3), math.radians(mount_deg))
+    mount = axis_angle_matrix(rng.normal(size=3), math.radians(mount_deg)) @ axis_angle_matrix([1, 0, 0], math.radians(pitch_deg))
     seen = []
     for q in VIEW_POSES:
-        view, rgb = look(m, d, q, rng, segment, depth_scale, mount)
+        view, rgb = look(m, d, q, rng, segment, depth_scale, mount, shift_mm / 1000)
         detector.add(view)
         seen.append((view, rgb, detector.detect()))
     return true, seen
@@ -87,7 +89,7 @@ def run(job):
     """One scene of the table -> (its name, text of the detector, errors or None)."""
     seed, args = job
     scene = random_scene(seed)
-    true, seen = observe(scene, seed, args.model, args.frame_lip, args.depth_scale, args.mount_deg)
+    true, seen = observe(scene, seed, args.model, args.frame_lip, args.depth_scale, args.mount_deg, args.pitch_deg, args.shift_mm)
     window, text = seen[-1][2]
     if args.picture:
         picture(args.picture, seen, true)
@@ -120,7 +122,7 @@ def picture(path, seen, true):
             u, v = fx * p[:, 0] / p[:, 2] + cx, fy * p[:, 1] / p[:, 2] + cy
             ok = (u > 0) & (u < rgb.shape[1] - 1) & (v > 0) & (v < rgb.shape[0] - 1)
             ax.plot(np.where(ok, u, np.nan), np.where(ok, v, np.nan), style, lw=1.6)
-        text = text if window is None else "FOUND: " + text.replace(", centre", "\ncentre").replace(" that", "\nthat")
+        text = text if window is None else "FOUND: " + text.replace(" (compare with a tape measure)", "").replace("m, ", "m\n", 2).replace("; ", "\n")
         ax.set_title(f"after view {i + 1}: {text}", fontsize=10)
     axes.flat[-1].text(0, 0.5, "white line: true outline\nred dashes: outline found after the last view\ncolours: class of every pixel", fontsize=12,
                        va="center", transform=axes.flat[-1].transAxes)
@@ -135,7 +137,9 @@ def main():
     ap.add_argument("--model", help="ONNX segmentation instead of the exact labels")
     ap.add_argument("--frame-lip", type=float, help="the detector's frame_lip (default: poc.yaml; the scenes have 0.015)")
     ap.add_argument("--depth-scale", type=float, default=1.0, help="systematic error of the depth, 1.01 = 1 %% too far")
-    ap.add_argument("--mount-deg", type=float, default=0.0, help="camera turned on its mount by this angle, unknown to the detector")
+    ap.add_argument("--mount-deg", type=float, default=0.0, help="camera turned on its mount about a random axis, unknown to the detector")
+    ap.add_argument("--pitch-deg", type=float, default=0.0, help="the same about its x axis (up / down in the picture), the hardest to notice")
+    ap.add_argument("--shift-mm", type=float, default=0.0, help="camera shifted sideways on its mount, to the right in the picture")
     ap.add_argument("--scene", type=int, help="only this scene of the table")
     ap.add_argument("--picture", help="with --scene: save the views")
     args = ap.parse_args()

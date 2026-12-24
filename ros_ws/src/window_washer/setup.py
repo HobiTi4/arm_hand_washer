@@ -28,6 +28,7 @@ setup(
         "scene_objects = window_washer.scene_objects_node:main",
         "perception = window_washer.perception:main",
         "sim_camera = window_washer.sim_camera:main",
+        "run_recorder = window_washer.run_recorder:main",
         "window_gate = window_washer.window_gate:main",
         "window_manual = window_washer.window_manual:main",
         "mujoco_arm = window_washer.mujoco_arm:main",

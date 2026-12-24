@@ -82,7 +82,7 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
         got.clear()
         drive(lambda s: slow(1 + 2 * s), 3.0)
         assert not got and "picture ignored: the arm moves" in text()
-        assert status[-1].startswith("window 0.")               # still what was found, for whoever reads it after the motion
+        assert status[-1].startswith("window: width 0.")               # still what was found, for whoever reads it after the motion
 
         assert reset.wait_for_service(timeout_sec=5)
         future = reset.call_async(Trigger.Request())

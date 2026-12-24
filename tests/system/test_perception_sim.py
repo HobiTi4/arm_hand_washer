@@ -17,15 +17,22 @@ SCENES = {
 }
 
 
+def look(job):
+    name, pitch_deg = job
+    return observe(SCENES[name], pitch_deg=pitch_deg)
+
+
 @pytest.fixture(scope="module")
 def observed():
+    """{(name of the scene, pitch of the camera on its mount [deg]): result of observe}"""
+    jobs = [*((name, 0.0) for name in SCENES), ("the generated window", -0.5), ("the generated board", 0.5)]
     with multiprocessing.get_context("spawn").Pool(2, maxtasksperchild=1) as pool:
-        return dict(zip(SCENES, pool.map(observe, SCENES.values(), chunksize=1), strict=True))
+        return dict(zip(jobs, pool.map(look, jobs, chunksize=1), strict=True))
 
 
 @pytest.mark.parametrize("name", SCENES)
 def test_the_view_poses_show_the_whole_surface(observed, name):
-    true, seen = observed[name]
+    true, seen = observed[name, 0.0]
     window, text = seen[-1][2]
     assert window is not None, text
     assert window.kind == SCENES[name]["kind"]
@@ -35,6 +42,12 @@ def test_the_view_poses_show_the_whole_surface(observed, name):
 
 
 def test_one_view_is_not_enough(observed):
-    _, seen = observed["large, close, high"]
+    _, seen = observed["large, close, high", 0.0]
     window, text = seen[0][2]
     assert window is None and "edge of the window not seen yet" in text
+
+
+@pytest.mark.parametrize("job", [("the generated window", -0.5), ("the generated board", 0.5)])
+def test_a_tilted_camera_mount_is_noticed(observed, job):
+    window, text = observed[job][1][-1][2]
+    assert window is None and "the views disagree by" in text

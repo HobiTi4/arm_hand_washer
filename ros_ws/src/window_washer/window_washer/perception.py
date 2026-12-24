@@ -38,7 +38,7 @@ from window_washer.window_msg import WINDOW_QOS, to_msg
 FLANGE_FRAME = "link_eef"       # = link7 of the model; the camera hangs on it by static transforms (config/tool.yaml, camera driver)
 STILL_TIME = 0.5                # [s] before and after a picture in which the arm must not move ...
 STILL = 0.001                   # ... by more than this [rad], any joint
-MAX_GAP = 0.3                   # [s] between two joint states of that time (the real arm sends them at 10 Hz or faster)
+MAX_GAP = 0.2                   # [s] between two joint states of that time
 PICTURE_PERIOD = 0.15           # [s] at least between two pictures that are looked at
 SAME_PICTURE = 0.3              # [s] within which colour, depth and camera info of one picture arrive
 SILENCE = 5.0                   # [s] without pictures before the log says so

@@ -2,8 +2,8 @@
 
 One picture shows only a part of the surface, so SurfaceDetector collects views from several arm poses in link_base:
 
-1. Plane: the depth points of the frame's front face (window: clear glass has no depth; the glass lies `frame_lip` behind that
-   face) or of the board itself, RANSAC + weighted least squares over all views.
+1. Plane: the depth points of the frame's front face next to the glass (window: clear glass has no depth; the glass lies
+   `frame_lip` behind that face) or of the board itself, RANSAC + weighted least squares over all views.
 2. Outline: the labels of all views projected onto that plane give one map of surface and frame. From the middle of the
    surface a rectangle grows until it meets the frame on all four sides. Its up axis is gravity projected on the plane.
 3. Edges: each edge again, exactly, where the label changes from surface to frame in the single views. Only such a change counts:
@@ -26,18 +26,21 @@ SIDES = {"left": (0, -1), "right": (0, 1), "bottom": (1, -1), "top": (1, 1)}   #
 SAME_POSE = 0.005, np.radians(0.5)  # a new view this close to an old one replaces it [m], [rad]
 MAX_VIEWS = 12
 ERODE = 3                       # [px] at the border of a class are not used for the plane: their depth mixes two surfaces
-VIEW_POINTS = 4000              # depth points kept per view and class
+VIEW_POINTS = 8000              # depth points kept per view and class
 MIN_POINTS = 500                # for a plane
 DEPTH_NOISE = 0.0037            # [1/m] sigma of the depth / distance^2, D435i (cv/synth.py add_depth_noise)
 CELL, HALF = 0.005, 1.6         # [m] cell and half size of the map; its middle is the point of the plane closest to link_base
 SEED = 15                       # [cells] the rectangle grows from a square of this size
-BAND = 0.04                     # [m] of the frame around the surface that count for the plane of a window
+STRIP_OF_FRAME = 0.004, 0.02    # [m] from the glass: this part of the frame gives the plane of a window. Not the inner sides of the
+                                # frame (they are at 0) and not an outer frame that lies further back than the sash
 STRIP = 0.04                    # [m] on both sides of a coarse edge are searched for the exact one
-MAX_LIP = 0.04                  # [m] a board's frame sticks out at most this much
+MAX_LIP = 0.02                  # [m] a board's frame sticks out at most this much
 MIN_EDGE_SEEN = 0.5             # share of every edge that must have been seen
 MIN_INSIDE_SEEN = 0.9           # share of the surface that must have been seen (a post could hide in the rest)
 MAX_EDGE_SPREAD = 0.015         # [m] between the 10 % and 90 % quantile of one edge's position
-MAX_VIEW_SPREAD = 0.004         # [m] along the normal between single views; the plane itself is then wrong by 2-4 times as much
+MIN_VIEWS = 3                   # that show the frame or board: fewer do not reveal a wrong camera mount
+MAX_VIEW_SPREAD = 0.002         # [m] along the normal between the sides of the frame (quarters of the board) in the single views
+MIN_PART_POINTS = 200           # depth points of a side or quarter in one view, for its median height
 
 
 class NotFound(Exception):
@@ -97,11 +100,8 @@ class Plane:
     def shifted(self, distance):
         return Plane(self.normal, self.offset + distance)
 
-    def height(self, points):
-        """Distance of points in front of the plane."""
-        return points @ self.normal - self.offset
-
     def coordinates(self, points):
+        """(n, 3): to the right, up, and in front of the plane."""
         return (points - self.origin) @ self.axes
 
     def labels(self, view, u, v):
@@ -214,7 +214,6 @@ def outline(plane, views, kind, lip):
     labels = [plane.labels(view, axis[None], axis[:, None]) for view in views]
     n_surface = sum((k == surface_id).astype(np.int8) for k in labels)
     n_frame = sum(((k == WINDOW_FRAME) | (k == BOARD_FRAME)).astype(np.int8) for k in labels)
-    other = sum((k == SURFACE["board" if kind == "window" else "window"]).astype(np.int8) for k in labels)
     surface, frame = (n_surface > 0) & (n_surface >= n_frame), n_frame > n_surface
     box, missing = grow(surface, frame)
     if missing:
@@ -243,16 +242,20 @@ def outline(plane, views, kind, lip):
     seen = (surface | frame)[inside]
     if seen.mean() < MIN_INSIDE_SEEN:
         raise NotFound(f"only {100 * seen.mean():.0f} % of the {kind} seen")
-    if other[inside].sum() > 0.2 * n_surface[inside].sum():
-        raise NotFound("not clear whether it is a window or a board")
     return edges["left"], edges["right"], edges["bottom"], edges["top"]
+
+
+def outside(points, sides):
+    """Distance of points (plane coordinates) outwards from the outline (left, right, bottom, top); negative inside."""
+    left, right, bottom, top = sides
+    return np.maximum(np.maximum(left - points[:, 0], points[:, 0] - right), np.maximum(bottom - points[:, 1], points[:, 1] - top))
 
 
 class SurfaceDetector:
     """add() views while the arm stands still, detect() -> (Window or None, text)."""
 
     def __init__(self, frame_lip=0.015):
-        """frame_lip: how far the part of the frame next to the glass sticks out of the glass towards the robot [m]."""
+        """frame_lip: how far the front of the frame, 4-20 mm from the glass, sticks out of the glass towards the robot [m]."""
         self.frame_lip = frame_lip
         self.views = []
 
@@ -278,48 +281,70 @@ class SurfaceDetector:
         what, source, lip = ("frame", "frame", self.frame_lip) if kind == "window" else ("board", SURFACE[kind], 0.0)
         points = [v.points[source] for v in self.views]
         view_of = np.repeat(np.arange(len(points)), [len(p) for p in points])
-        points = np.concatenate(points)
+        points, sigma = np.split(np.concatenate(points), [3], axis=1)
         # the first plane may still contain frames of other things; the second uses only what surrounds the outline found
-        face = fit_plane(points[:, :3], points[:, 3], what)
-        near = self._near(face.coordinates(points[:, :3]), outline(face.shifted(-lip), self.views, kind, self.frame_lip), kind)
-        points, view_of = points[near], view_of[near]
-        face = fit_plane(points[:, :3], points[:, 3], what)
-        plane = face.shifted(-lip)
-        left, right, bottom, top = sides = outline(plane, self.views, kind, self.frame_lip)
-
-        height = face.height(points[:, :3])
-        offsets = [np.median(height[k]) for k in (np.flatnonzero((view_of == i) & (np.abs(height) < 0.03)) for i in range(len(self.views)))
-                   if len(k) >= 100]
-        if np.ptp(offsets) > MAX_VIEW_SPREAD:
-            raise NotFound(f"the views disagree by {1000 * np.ptp(offsets):.0f} mm in the distance: check the camera mount and frame_lip")
+        face = fit_plane(points, sigma[:, 0], what)
+        sides, out, use = self._surroundings(face, points, kind, lip)
+        face = fit_plane(points[use], sigma[use, 0], what)
+        sides, out, use = self._surroundings(face, points, kind, lip)
+        plane, xyz = face.shifted(-lip), face.coordinates(points)
+        spread = self._view_spread(xyz[use], view_of[use], sides, kind)
         self._check_depth(plane, kind, sides)
+
+        left, right, bottom, top = sides
         position = plane.origin + plane.axes @ [(left + right) / 2, (bottom + top) / 2, 0]
         window = Window(position, plane.axes, float(right - left), float(top - bottom), "link_base", kind)
-        return window, (f"{kind} {window.width:.3f} x {window.height:.3f} m, centre {position.round(3).tolist()}, from {len(self.views)} "
-                        f"views that agree within {1000 * np.ptp(offsets):.1f} mm in the distance")
+        text = (f"{kind}: width {window.width:.3f} m, height {window.height:.3f} m (compare with a tape measure), centre "
+                f"{position.round(3).tolist()}, {len(self.views)} views agree within {1000 * spread:.1f} mm in the distance")
+        outer = (out > 0.02) & (out < 0.04)
+        if kind == "window" and outer.sum() >= MIN_PART_POINTS:
+            text += f"; frame 20-40 mm from the glass: {1000 * np.median(xyz[outer, 2]):+.1f} mm against the part next to it (+ = towards the arm)"
+        return window, text
+
+    def _surroundings(self, face, points, kind, lip):
+        """The outline on the plane `face`, the distance of every point outwards from it, and which points give the plane."""
+        sides = outline(face.shifted(-lip), self.views, kind, self.frame_lip)
+        out = outside(face.coordinates(points), sides)
+        return sides, out, (out > STRIP_OF_FRAME[0]) & (out < STRIP_OF_FRAME[1]) if kind == "window" else out < -0.01
 
     @staticmethod
-    def _near(points, sides, kind):
-        """Which points (in plane coordinates) lie on the frame around the outline of a window, or on the board."""
+    def _view_spread(xyz, view_of, sides, kind):
+        """Range of the median height of every side of the frame, or quarter of the board, in every view [m]. A camera that is tilted
+        or shifted on its mount shows here; one median per view would hide it, because the errors of opposite sides cancel."""
         left, right, bottom, top = sides
-        out = np.maximum(np.maximum(left - points[:, 0], points[:, 0] - right), np.maximum(bottom - points[:, 1], points[:, 1] - top))
-        return (out > -0.01) & (out < BAND) if kind == "window" else out < -0.01
+        u, v = xyz[:, 0], xyz[:, 1]
+        part = np.argmax([left - u, u - right, bottom - v, v - top], axis=0) if kind == "window" else (
+            (u > (left + right) / 2) + 2 * (v > (bottom + top) / 2))
+        medians = {}
+        for i in np.unique(4 * view_of + part):
+            height = xyz[4 * view_of + part == i, 2]
+            if len(height) >= MIN_PART_POINTS:
+                flat = np.abs(height) < 0.01        # leaves out a handle and the inner sides of the frame, but only if ...
+                medians[i] = np.median(height[flat] if flat.mean() > 0.5 else height)       # ... most of this side is not elsewhere
+        views = len({i // 4 for i in medians})
+        if views < MIN_VIEWS:
+            raise NotFound(f"only {views} views show enough of the {'frame' if kind == 'window' else 'board'}, {MIN_VIEWS} are needed to check the camera mount")
+        spread = np.ptp(list(medians.values()))
+        if spread > MAX_VIEW_SPREAD:
+            raise NotFound(f"the views disagree by {1000 * spread:.1f} mm in the distance of the {kind}: camera mount not calibrated, wrong depth "
+                           "scale, or a frame that is not flat")
+        return spread
 
     def _check_depth(self, plane, kind, sides):
         """The segmentation may take a white board for a window or the other way round; the depth shows it."""
-        if kind == "window":
-            on_glass, pixels = 0, 0
+        if kind == "window":                        # clear glass has the depth of things behind it, or none
+            solid, pixels = 0, 0
             for view in self.views:
                 points = view.points[WINDOW_GLASS]
                 xyz = plane.coordinates(points[:, :3])
-                on_glass += (self._near(xyz, sides, "board") & (np.abs(xyz[:, 2]) < 0.01 + 2 * points[:, 3])).sum()
+                solid += ((outside(xyz, sides) < -0.01) & (xyz[:, 2] > -0.01 - 2 * points[:, 3])).sum()
                 pixels += min(VIEW_POINTS, (view.label == WINDOW_GLASS).sum())
-            if on_glass > 0.3 * pixels:
+            if solid > 0.3 * pixels:
                 raise NotFound("the glass has depth like a solid surface: this looks like a board, not a window")
-        else:
-            points = np.concatenate([v.points["frame"] for v in self.views])
-            xyz = plane.coordinates(points[:, :3])
-            height = xyz[self._near(xyz, sides, "window"), 2]
+        else:                                       # too few points: a thin frame, as only boards have it
+            xyz = plane.coordinates(np.concatenate([v.points["frame"] for v in self.views])[:, :3])
+            out = outside(xyz, sides)
+            height = xyz[(out > 0) & (out < 0.04), 2]
             if len(height) >= 100 and not -0.01 < np.median(height) < MAX_LIP:
                 raise NotFound(f"the frame is {1000 * np.median(height):.0f} mm in front of the surface: this does not look like a board")
 
