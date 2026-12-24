@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
-"""How good the segmentation model is, on the synthetic, the simulated arm's and the real pictures of data/cv.
+"""How good the segmentation model is, on the synthetic, the simulated arm's, the robot camera's and the real pictures of data/cv.
 
     python cv/evaluate.py --model surface_seg.onnx                       # tables for the test pictures (needs onnxruntime, no GPU)
     python cv/evaluate.py --model surface_seg.onnx --sheet /tmp/sheets   # and pictures of the real test photos, worst first
 
 Every picture is cut to the camera's 16:9 and measured at three rolls: upright, 63 deg (home_q) and 180 deg (wiping pose), and once
 more "close", as from the arm's working distance: the window or board is about as large as the view and only a corner of it is
-seen. Real photos do not tell the frame from the surface, so there only "window" and "board" are measured.
+seen. Real photos do not tell the frame from the surface, so there only "window" and "board" are measured. The pictures of the robot's
+camera (data/cv/robot, private, left out if they are not there) are measured for every place on its own.
 """
 import argparse, csv, html, time
 from pathlib import Path
 
 import numpy as np
-from classes import BOARD, HEIGHT, IGNORE, NAMES, WIDTH, WINDOW, overlay, preprocess
+from classes import BOARD, HEIGHT, IGNORE, NAMES, WIDTH, WINDOW, WINDOW_FRAME, overlay, preprocess
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEWS = {"0 deg": (0, False), "63 deg": (63, False), "180 deg": (180, False), "close, 63 deg": (63, True)}      # roll, close
 ARM_VIEWS = {"as seen": (0, False), "180 deg": (180, False)}        # the arm's camera is close and rolled already
+ROBOT_VIEWS = {"as seen": (0, False), "63 deg": (63, False), "180 deg": (180, False), "270 deg": (270, False)}
 FILL = (124, 116, 104)                              # empty corners of a rolled picture: the ImageNet mean, 0 after normalisation
 MIN_SHARE = 0.03                                    # a window / board is "seen" when it covers this share of the picture
 KINDS = ("background", "window", "board")
 TO_KIND = np.zeros(256, np.int64)                   # label or model class -> index in KINDS
 TO_KIND[[1, 2, WINDOW]], TO_KIND[[3, 4, BOARD]] = 1, 2
+
+
+def available(data, source):
+    return (Path(data) / source / "test" / "index.csv").exists()
 
 
 def load(data, source, split):
@@ -85,17 +91,31 @@ def iou(c):
 def measure(predict, rows, views):
     """Runs predict(rgb) -> class image over the pictures; views[i] = roll, close of picture i. Close views take turns with the corners.
 
-    -> the 5 x 5 confusion (rendered pictures only, None for real ones) and one dict per picture: id, kind, view, confusion (3 x 3).
+    -> the 5 x 5 confusion (None for "real", whose labels are not that exact) and one dict per picture: id, kind, view, confusion
+    (3 x 3), exact (its own 5 x 5).
     """
-    exact, pictures = np.zeros((5, 5), np.int64), []
+    pictures = []
     for n, (r, (roll, close)) in enumerate(zip(rows, views, strict=True)):
         seen = roll, n % 4 if close else None
         rgb, label = view(Image.open(r["image"]), Image.open(r["label"]), *seen)
         predicted = predict(rgb)
-        if r["source"] != "real":
-            exact += confusion(label, predicted, 5)
-        pictures.append({"id": r["id"], "kind": r["kind"], "view": seen, "confusion": kind_confusion(label, predicted), "row": r})
-    return (exact if exact.any() else None), pictures
+        exact = None if r["source"] == "real" else confusion(label, predicted, 5)
+        pictures.append({"id": r["id"], "kind": r["kind"], "view": seen, "confusion": kind_confusion(label, predicted), "exact": exact, "row": r})
+    return (None if exact is None else sum(p["exact"] for p in pictures)), pictures
+
+
+def mean_iou(c):
+    """Mean over the classes that occur in the labels."""
+    return iou(c)[c.sum(1) > 0].mean()
+
+
+def frame_found(c):
+    """Whether the window frame of a picture is found: at least half of its pixels, and at least half of what is called frame is frame.
+
+    c: 5 x 5 confusion of the picture. None if no frame is labelled in it.
+    """
+    right, labelled, called = c[WINDOW_FRAME, WINDOW_FRAME], c[WINDOW_FRAME].sum(), c[:, WINDOW_FRAME].sum()
+    return bool(right >= 0.5 * labelled and right >= 0.5 * called) if labelled else None
 
 
 def summary(pictures):
@@ -118,7 +138,7 @@ def table(columns):
     names = list(next(iter(columns.values())))
     lines = ["| | " + " | ".join(columns) + " |", "|---" * (len(columns) + 1) + "|"]
     for n in names:
-        lines.append(f"| {n} | " + " | ".join(f"{100 * c[n]:.1f} %" for c in columns.values()) + " |")
+        lines.append(f"| {n} | " + " | ".join("-" if np.isnan(c[n]) else f"{100 * c[n]:.1f} %" for c in columns.values()) + " |")
     return "\n".join(lines)
 
 
@@ -167,8 +187,16 @@ if __name__ == "__main__":
         rows, columns = load(a.data, source, a.split), {}
         for name, v in views.items():
             c, _ = measure(predict, rows, [v] * len(rows))
-            columns[name] = dict(zip(NAMES, iou(c), strict=True)) | {"mean": iou(c).mean()}
+            columns[name] = dict(zip(NAMES, iou(c), strict=True)) | {"mean": mean_iou(c)}
         print(f"IoU, {title}, {a.split} ({len(rows)} pictures)\n\n{table(columns)}\n")
+    robot = load(a.data, "robot", a.split) if available(a.data, "robot") else []
+    for place in sorted({r["place"] for r in robot}):
+        rows, columns = [r for r in robot if r["place"] == place], {}
+        for name, v in ROBOT_VIEWS.items():
+            c, seen = measure(predict, rows, [v] * len(rows))
+            found = [f for f in (frame_found(p["exact"]) for p in seen) if f is not None]
+            columns[name] = dict(zip(NAMES, iou(c), strict=True)) | {"mean": mean_iou(c), f"frame found ({len(found)} pictures)": np.mean(found)}
+        print(f"IoU, camera of the robot, {place}, {a.split} ({len(rows)} pictures)\n\n{table(columns)}\n")
     real, columns, pictures = load(a.data, "real", a.split), {}, {}
     for name, v in VIEWS.items():
         _, pictures[name] = measure(predict, real, [v] * len(real))

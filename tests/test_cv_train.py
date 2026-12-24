@@ -71,3 +71,11 @@ def test_exported_scores_are_free_of_the_loss_weights():
     logits[:, classes.BOARD_FRAME] = 0.9 * np.log(train.WEIGHT[classes.BOARD_FRAME])        # ahead only because of its weight
     out = train.Logits(lambda x: {"out": x})(logits)
     assert out.shape == logits.shape and not (out.argmax(1) == classes.BOARD_FRAME).any()
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_batches_mix_the_sources_that_are_there(private):
+    rows = [{"source": s, "kind": k} for s, (_, kinds) in train.BATCH.items() for k in kinds for _ in range(3) if private or s != "robot"]
+    first = next(train.batches(rows, np.random.default_rng(0)))
+    count = {s: sum(rows[i]["source"] == s for i in first) for s in train.BATCH}
+    assert count == {s: n if private or s != "robot" else 0 for s, (n, _) in train.BATCH.items()}

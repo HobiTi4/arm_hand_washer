@@ -4,7 +4,7 @@
     python cv/train.py train  --out data/cv/models/run1 --steps 10000     # continues from <out>/last.pt after a stop
     python cv/train.py export --out data/cv/models/run1 --onnx surface_seg.onnx
 
-LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch mixes the three sources.
+LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch mixes the sources.
 Two workers only decode the files, the GPU does the augmentation. <out>/best.pt is the best checkpoint on the val pictures; the
 test pictures are never touched here.
 """
@@ -23,8 +23,9 @@ from torchvision.models.segmentation.lraspp import LRASPPHead
 ROOT = Path(__file__).resolve().parents[1]
 BATCH = {                       # source: pictures of it in every batch, how often each kind is drawn
     "synth": (5, {"window": 0.35, "board": 0.35, "both": 0.15, "none": 0.15}),
-    "arm": (4, {"window": 0.5, "board": 0.5}),
-    "real": (7, {"window": 0.36, "board": 0.39, "none": 0.25}),
+    "arm": (3, {"window": 0.5, "board": 0.5}),
+    "real": (6, {"window": 0.36, "board": 0.39, "none": 0.25}),
+    "robot": (2, {"window": 1.0}),      # private; few pictures of two places, more of them would only be learned by heart
 }
 
 # What the model may answer for each label without a loss: real photos do not say which part is the frame. On a real photo of a board
@@ -70,10 +71,11 @@ class Pictures(torch.utils.data.Dataset):
 
 
 def batches(rows, rng):
-    """Endless lists of indices into `rows`, mixed as in BATCH."""
-    groups = {(s, k): [i for i, r in enumerate(rows) if (r["source"], r["kind"]) == (s, k)] for s, (_, kinds) in BATCH.items() for k in kinds}
+    """Endless lists of indices into `rows`, mixed as in BATCH; a source without pictures is left out."""
+    mix = {s: b for s, b in BATCH.items() if any(r["source"] == s for r in rows)}
+    groups = {(s, k): [i for i, r in enumerate(rows) if (r["source"], r["kind"]) == (s, k)] for s, (_, kinds) in mix.items() for k in kinds}
     while True:
-        yield [int(rng.choice(groups[s, rng.choice(list(kinds), p=list(kinds.values()))])) for s, (n, kinds) in BATCH.items() for _ in range(n)]
+        yield [int(rng.choice(groups[s, rng.choice(list(kinds), p=list(kinds.values()))])) for s, (n, kinds) in mix.items() for _ in range(n)]
 
 
 def warp(rgb, label, box, rng):
@@ -114,7 +116,10 @@ def warp(rgb, label, box, rng):
 
 
 def photometric(x, rng):
-    """Exposure, white balance, contrast, saturation, defocus and motion blur, noise; one setting per picture. x: (n, 3, h, w) 0..1."""
+    """Defocus and motion blur, light and shadow, exposure, white balance, saturation, contrast, noise; one setting per picture.
+
+    x: (n, 3, h, w) 0..1.
+    """
     n = len(x)
 
     def draw(lo, hi, *shape):
@@ -131,8 +136,9 @@ def photometric(x, rng):
     blurred = F.conv2d(F.pad(x, (5, 5, 5, 5), mode="replicate").flatten(0, 1)[None], k, groups=3 * n)[0].view_as(x)
     x = torch.where(draw(0, 1, 1, 1, 1) < 0.5, blurred, x)
 
+    light = F.interpolate(draw(-1, 1, 1, 3, 5) * draw(0, 0.8, 1, 1, 1), size=x.shape[-2:], mode="bicubic")       # sun, lamps, shadows
     x = x.clamp(1e-3, 1) ** torch.exp(draw(-0.4, 0.4, 1, 1, 1))
-    x = x * torch.exp(draw(-0.6, 0.5, 1, 1, 1)) * torch.exp(draw(-0.12, 0.12, 3, 1, 1))
+    x = x * torch.exp(light + draw(-0.6, 0.5, 1, 1, 1) + draw(-0.2, 0.2, 3, 1, 1))
     grey = x.mean(1, keepdim=True)
     x = grey + (x - grey) * draw(0.2, 1.4, 1, 1, 1)
     mean = x.mean((1, 2, 3), keepdim=True)
@@ -211,13 +217,19 @@ def torch_predictor(model):
 
 def validate(model, data):
     """Numbers on the val pictures, each at its own fixed random roll, every second one close. "score" chooses the checkpoint."""
-    rows, rng = {s: evaluate.load(data, s, "val") for s in BATCH}, np.random.default_rng(0)
-    views = {s: [(rng.uniform(0, 360), rng.random() < 0.5) for _ in rows[s]] for s in ("synth", "real")}
-    views["arm"] = [(180 * (n % 2), False) for n in range(len(rows["arm"]))]
-    (synth, _), (arm, _), (_, pictures) = (evaluate.measure(torch_predictor(model), rows[s], views[s]) for s in ("synth", "arm", "real"))
-    out = {f"{s} {n}": v for s, c in (("synth", synth), ("arm", arm)) for n, v in zip(NAMES, evaluate.iou(c), strict=True)}
-    s = evaluate.summary(pictures)
-    return {"score": np.mean([evaluate.iou(synth).mean(), evaluate.iou(arm).mean(), s["window IoU"], s["board IoU"]])} | out | s
+    rng, exact = np.random.default_rng(0), {}
+    for s in ("synth", "real", "arm", "robot"):
+        if not evaluate.available(data, s):
+            continue
+        rows = evaluate.load(data, s, "val")
+        views = [(180 * (n % 2), False) if s == "arm" else (rng.uniform(0, 360), rng.random() < 0.5) for n in range(len(rows))]
+        c, pictures = evaluate.measure(torch_predictor(model), rows, views)
+        if s == "real":
+            photos = evaluate.summary(pictures)
+        else:
+            exact[s] = c
+    out = {f"{s} {n}": v for s, c in exact.items() for n, v in zip(NAMES, evaluate.iou(c), strict=True)}
+    return {"score": np.mean([evaluate.mean_iou(c) for c in exact.values()] + [photos["window IoU"], photos["board IoU"]])} | out | photos
 
 
 def save(checkpoint, path):
@@ -242,7 +254,14 @@ def train(out, data, steps, lr, val_every, start):
         step, best = c["step"], c["best"]
         print(f"continuing at step {step}", flush=True)
 
-    rows = [r for s in BATCH for r in evaluate.load(data, s, "train")]
+    def report(name):
+        v = validate(ema.module, data)
+        print(f"{name} " + "  ".join(f"{k} {n:.3f}" for k, n in v.items()), flush=True)
+        return v
+
+    if start and not step:
+        report("val before")
+    rows = [r for s in BATCH if evaluate.available(data, s) for r in evaluate.load(data, s, "train")]
     rng = np.random.default_rng(step)
     loader = torch.utils.data.DataLoader(Pictures(rows), batch_sampler=batches(rows, rng), num_workers=2, collate_fn=list,
                                          prefetch_factor=3)
@@ -267,12 +286,11 @@ def train(out, data, steps, lr, val_every, start):
             print(f"step {step}  loss {torch.stack(losses).mean():.4f}  {time.time() - started:.0f} s", flush=True)
             losses = []
         if step % val_every == 0 or step == steps:
-            v = validate(ema.module, data)
-            print("val " + "  ".join(f"{k} {n:.3f}" for k, n in v.items()), flush=True)
+            v = report("val")
             if v["score"] > best:
                 best = float(v["score"])
                 save({"model": ema.module.state_dict(), "step": step, "val": {k: float(n) for k, n in v.items()}}, out / "best.pt")
-        if step % 500 == 0 or step == steps:
+        if step % 300 == 0 or step == steps:
             save({"model": model.state_dict(), "ema": ema.state_dict(), "optimizer": optimizer.state_dict(),
                   "schedule": schedule.state_dict(), "step": step, "best": best}, out / "last.pt")
         if step >= steps:

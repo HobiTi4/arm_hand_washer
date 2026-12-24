@@ -59,3 +59,22 @@ def test_iou_of_the_five_classes():
     label = np.array([0, 1, 1, 2, 3, 255])
     c = evaluate.confusion(label, np.array([0, 1, 2, 2, 3, 4]), 5)
     assert np.allclose(evaluate.iou(c), [1, 0.5, 0.5, 1, np.nan], equal_nan=True)
+
+
+def test_frame_found_needs_most_of_the_frame_and_little_else():
+    label = np.array([1] * 10 + [2] * 40 + [0] * 50 + [255] * 20)
+
+    def found(frame_pixels, false_pixels):
+        predicted = np.where(label == classes.WINDOW_GLASS, classes.WINDOW_GLASS, classes.BACKGROUND)
+        predicted[:frame_pixels] = classes.WINDOW_FRAME
+        predicted[60:60 + false_pixels] = predicted[100:] = classes.WINDOW_FRAME       # wrong in the background; ignored pixels do not count
+        return evaluate.frame_found(evaluate.confusion(label, predicted, 5))
+
+    assert found(10, 0) and found(6, 5)
+    assert not found(4, 0) and not found(10, 11)
+    assert evaluate.frame_found(evaluate.confusion(np.zeros(5, int), np.ones(5, int), 5)) is None      # no frame to find
+
+
+def test_mean_iou_leaves_out_classes_without_labels():
+    c = evaluate.confusion(np.array([0, 0, 1, 1]), np.array([0, 3, 1, 1]), 5)
+    assert evaluate.mean_iou(c) == pytest.approx((0.5 + 1) / 2)
