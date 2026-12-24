@@ -28,7 +28,8 @@ def test_model_finds_windows_and_boards_at_any_roll(tmp_path):
     subprocess.run([sys.executable, ROOT / "cv/synth.py", "--split", "test", "--n", "12", "--workers", "2", "--out", tmp_path], check=True,
                    env=env, timeout=120)
     rows = evaluate.load(tmp_path, ".", "test")
-    exact, _ = evaluate.measure(evaluate.onnx_predictor(MODEL, threads=2), rows, [0, 63, 180, 270] * 3)
-    ious = dict(zip(classes.NAMES, evaluate.iou(exact).round(2), strict=True))
+    views = [(roll, close) for roll in (0, 63, 180) for close in (False, True)] * 2
+    exact, _ = evaluate.measure(evaluate.onnx_predictor(MODEL, threads=2), rows, views)
+    ious = dict(zip(classes.NAMES, evaluate.iou(exact).round(2).tolist(), strict=True))
     print(ious)
     assert np.nanmin([ious["window_glass"], ious["board_surface"]]) > 0.7, ious

@@ -8,7 +8,7 @@ Every picture is cut to the camera's 16:9 and measured at three rolls: upright, 
 more "close", as from the arm's working distance: the window or board is about as large as the view and only a corner of it is
 seen. Real photos do not tell the frame from the surface, so there only "window" and "board" are measured.
 """
-import argparse, csv, time
+import argparse, csv, html, time
 from pathlib import Path
 
 import numpy as np
@@ -141,7 +141,7 @@ def sheet(predict, pictures, path, columns=4, rows=5, width=400):
         x, y = n % columns * width, n // columns * (2 * h + 16)
         c = iou(p["confusion"])
         score = "" if p["kind"] == "none" else f" IoU {c[KINDS.index(p['kind'])]:.2f}"
-        draw.text((x + 2, y + 2), f"{p['kind']}{score}  {p['id']}  (c) {p['row'].get('author', 'synthetic')}"[:64], fill="yellow")
+        draw.text((x + 2, y + 2), f"{p['kind']}{score}  {p['id']}  (c) {html.unescape(p['row'].get('author', 'synthetic'))}"[:64], fill="yellow")
         for k, lab in enumerate((label, predict(rgb))):
             out.paste(Image.fromarray(overlay(rgb, lab)).resize((width - 4, h - 4)), (x, y + 16 + k * h))
     out.save(path, quality=88)

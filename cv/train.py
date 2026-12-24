@@ -204,6 +204,12 @@ def validate(model, data):
     return {"score": np.mean([evaluate.iou(c).mean(), s["window IoU"], s["board IoU"]])} | out
 
 
+def save(checkpoint, path):
+    """All or nothing: training can be killed at any time."""
+    torch.save(checkpoint, path.with_suffix(".tmp"))
+    path.with_suffix(".tmp").replace(path)
+
+
 def train(out, data, steps, batch, lr, val_every, start):
     out.mkdir(parents=True, exist_ok=True)
     model = build().cuda().to(memory_format=torch.channels_last)
@@ -249,11 +255,10 @@ def train(out, data, steps, batch, lr, val_every, start):
             print("val " + "  ".join(f"{k} {n:.3f}" for k, n in v.items()), flush=True)
             if v["score"] > best:
                 best = float(v["score"])
-                torch.save({"model": ema.module.state_dict(), "step": step, "val": {k: float(n) for k, n in v.items()}}, out / "best.pt")
+                save({"model": ema.module.state_dict(), "step": step, "val": {k: float(n) for k, n in v.items()}}, out / "best.pt")
         if step % 500 == 0 or step == steps:
-            torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "optimizer": optimizer.state_dict(),
-                        "schedule": schedule.state_dict(), "step": step, "best": best}, out / "last.tmp")
-            (out / "last.tmp").replace(out / "last.pt")
+            save({"model": model.state_dict(), "ema": ema.state_dict(), "optimizer": optimizer.state_dict(),
+                  "schedule": schedule.state_dict(), "step": step, "best": best}, out / "last.pt")
         if step >= steps:
             break
 
