@@ -1,9 +1,10 @@
 """arm_move with the camera on the arm (move.sh search). All commands of arm_move.py, and:
 
-  calib     finds where the camera sits on the arm. Before it: the ChArUco board (charuco.pdf) stands still, about 45 cm in
-            front of the camera, large in the picture. The arm looks at it from about 13 poses around the present one.
+  calib     finds where the camera sits on the arm and how the arm really is built. Before it: the ChArUco board (charuco.pdf) stands
+            still, about 45 cm in front of the camera, large in the picture. The arm looks at it from 13 poses around the present
+            one, some with the elbow turned to the side. Run it once more from another place: every run adds to the earlier ones.
             `calib 20` waits 20 s after Enter: to show the board on this computer's screen (http://localhost:8081/board)
-            and to step back.
+            and to step back. `calib new` forgets the earlier runs: after the camera was taken off
   board     COLUMNS ROWS SQUARE MARKER DICTIONARY, e.g. board 14 9 20 15 5X5_100: which ChArUco board you have, squares and sizes
             in mm as on its label. Without numbers: what the camera sees now. Remembered
   search    looks for the window or board from 9 poses, up to 15 cm around the present one, and shows it on http://localhost:8081
@@ -11,6 +12,7 @@
 
 The camera runs in a process of its own (camera_test.py), the arm must not wait for pictures.
 """
+import glob
 import io
 import json
 import os
@@ -22,7 +24,7 @@ import cv2
 import numpy as np
 import yaml
 from arm_move import DATA, Prompt, connection
-from hand_eye import MIN_CORNERS, OWN, Board, calibrate_arm, markers_in
+from hand_eye import MIN_CORNERS, OWN, Board, Calibration, Kinematics, calibrate_arm, joints_of, markers_in
 
 CAMERA = "http://localhost:8081"
 MOUNT = DATA + "/camera_mount.yaml"
@@ -32,16 +34,19 @@ PIVOT = 0.45             # [m] in front of the flange: the board, around which t
 SETTLE = 1.0             # [s] standing before a picture
 HELP = __doc__.split("\n\n")[1]
 
-# turns about the flange's x, y, z [deg] and a step along z [m]
-CALIB = [(0, 0, 0, 0), (14, 0, 0, 0), (14, 12, 15, 0), (0, 14, 0, 0), (-12, 12, -15, 0), (-14, 0, 0, 0), (-14, -12, 15, 0), (0, -14, 0, 0),
-         (12, -12, -15, 0), (0, 0, 25, 0), (0, 0, -25, 0), (8, 8, 0, -0.06), (-8, -8, 0, -0.06)]
+# Turns about the flange's x, y, z [deg], a step along z [m], and how far the elbow (J3) goes to the side [deg]: the camera looks at the
+# board from the same place, but every joint stands elsewhere. Without that the joints cannot be told apart
+CALIB = [(0, 0, 0, 0, 0), (14, 0, 0, 0, 35), (0, 14, 0, 0, 35), (-14, -12, 15, 0, 35), (0, 0, 25, -0.05, 35), (12, 12, -15, 0, -35),
+         (-12, 12, 0, 0, -35), (0, -14, 0, -0.05, -35), (-10, -10, -25, 0, -35)]
+CORNERS = [(9, 17, 0), (-9, 17, 0), (-9, -17, 0), (9, -17, 0)]    # turns in place [deg]: the board in a corner of the picture, for the lens
+OUTSIDE = np.radians(10)                                       # joint angles this far outside the calibrated ones: say so
 SEARCH = [(x, y) for i, y in enumerate((-0.12, 0.0, 0.12)) for x in ((-0.15, 0.0, 0.15) if i % 2 == 0 else (0.15, 0.0, -0.15))]
 
 
-def turned(R, p, degrees, along):
-    """Flange pose that looks at the same point PIVOT ahead from another side."""
+def turned(R, p, degrees, along=0.0, pivot=PIVOT):
+    """Flange pose that looks at the same point `pivot` ahead from another side."""
     dR = cv2.Rodrigues(np.radians(np.array(degrees, float)))[0]
-    return R @ dR, p + R @ (np.array([0, 0, PIVOT]) + dR @ np.array([0, 0, along - PIVOT]))
+    return R @ dR, p + R @ (np.array([0, 0, pivot]) + dR @ np.array([0, 0, along - pivot]))
 
 
 def smaller(depth, K, shape):
@@ -54,48 +59,31 @@ def smaller(depth, K, shape):
 class Search(Prompt):
     def __init__(self, arm, planner, collision, poses_file):
         super().__init__(arm, planner, collision, poses_file)
-        from rclpy.qos import qos_profile_sensor_data
-        self.controller = None                                 # (time, R, p) of the flange as the arm itself knows it
-        try:
-            from xarm_msgs.msg import RobotMsg
-            arm.node.create_subscription(RobotMsg, "/xarm/robot_states", self.on_state, qos_profile_sensor_data)
-        except ImportError:
-            pass
-        self.segment, self.target, self.mount = None, Board(*OWN), None
+        self.segment, self.target, self.nominal, self.mount, self.old = None, Board(*OWN), joints_of(planner.model), None, ""
         if os.path.exists(MOUNT):
             with open(MOUNT) as f:
-                self.mount = yaml.safe_load(f)
+                try:
+                    self.mount = Calibration.load(self.nominal, yaml.safe_load(f))
+                except ValueError as e:
+                    self.old = str(e)
+                    print(f"  {MOUNT.replace(DATA, '~/arm_wipe')}: {e}")
         if os.path.exists(BOARD):
             with open(BOARD) as f:
                 self.target = Board(*yaml.safe_load(f))
 
-    def on_state(self, msg):
-        if any(abs(x) > 1e-6 for x in msg.offset):             # a TCP offset set in the controller: not the flange
-            self.controller = None
-            return
-        (cr, cp, cy), (sr, sp, sy) = np.cos(msg.pose[3:6]), np.sin(msg.pose[3:6])
-        R = np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr], [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-                      [-sp, cp * sr, cp * cr]])
-        self.controller = time.monotonic(), R, np.array(msg.pose[:3], float) / 1000
-
     def flange(self, q=None):
-        """(R, p) of the flange now, or of our model at q. Now: with the joint offsets of `calib`, else from the controller."""
-        offsets = None if self.mount is None else self.mount.get("joint_offsets")
-        if q is None and offsets is not None:
-            q = self.arm.current_q() + offsets
-        elif q is None and self.controller is not None and time.monotonic() - self.controller[0] < 0.5:
-            return self.controller[1], self.controller[2]
-        model = self.planner.model
-        model.fk(self.arm.current_q() if q is None else q)
-        b, d = model.links[-1], model.d
-        return d.xmat[b].reshape(3, 3).copy(), d.xpos[b].copy()
+        """(R, p) of the flange at q, or now: of the real arm if it is calibrated, else of the model."""
+        arm = self.mount.arm if self.mount is not None else Kinematics(self.nominal)
+        R, p = arm.flange(self.arm.current_q() if q is None else q)
+        return R[0], p[0]
 
     def command(self, words):
         name = words[0].lower()
         if name == "calib":
-            if len(words) > 2 or (len(words) == 2 and not words[1].isdigit()):
-                raise ValueError("calib or calib SECONDS")
-            self.calib(int(words[1]) if len(words) == 2 else 0)
+            rest = [w for w in words[1:] if w != "new"]
+            if len(rest) > 1 or (rest and not rest[0].isdigit()):
+                raise ValueError("calib, calib SECONDS, calib new or calib new SECONDS")
+            self.calib(int(rest[0]) if rest else 0, "new" in words[1:])
         elif name == "board":
             self.board(words[1:])
         elif name == "search":
@@ -131,8 +119,9 @@ class Search(Prompt):
             np.savez_compressed(f"{folder}/{i:02d}.npz", **shot)
         print(f"  {len(shots)} pictures in ~/arm_wipe{folder.removeprefix(DATA)}")
 
-    def tour(self, goals, look, wait=0):
-        """Wait, then drive to the flange poses goals [(R, p)] and call look() at each, then back. All ways are checked before the first one."""
+    def tour(self, goals, look, wait=0, elbow=None):
+        """Wait, then drive to the flange poses goals [(R, p)] and call look() at each, then back. All ways are checked before the first one.
+        elbow: for every goal, how far [rad] J3 should be from where it is now; the nearest that passes the checks is taken."""
         from window_washer.simple_paths import joint_line
         start = q = self.arm.current_q()
         kin, ways, left_out = self.planner.kin, [], []
@@ -140,11 +129,14 @@ class Search(Prompt):
         (tcp,), (Rt,) = kin.fk(q[None])                        # the kinematics are those of the squeegee's TCP, fixed to the flange
         seeds = start + np.vstack([np.zeros(7), np.random.default_rng(0).uniform(-0.7, 0.7, (40, 7))])
         for i, (R, p) in enumerate(goals, 1):
-            turn, why = R @ R0.T, "out of reach from here"
-            found, ok = kin.ik(seeds, p + turn @ (tcp - p0), turn @ Rt)
+            turn, why, side = R @ R0.T, "out of reach from here", 0.0 if elbow is None else elbow[i - 1]
+            found, ok = kin.ik(seeds + side * (np.arange(7) == 2), p + turn @ (tcp - p0), turn @ Rt)
             ok &= ((found > kin.lower + 0.1) & (found < kin.upper - 0.1)).all(1) & (np.abs(found - start).max(1) < 1.3)
             found = found[ok]
-            for goal in found[np.argsort(np.abs(found - q).max(1) + np.abs(found - start).max(1))][:4]:       # the nearest ones
+            far = np.abs(found - q).max(1) + np.abs(found - start).max(1)                                    # the nearest ones
+            if elbow is not None:
+                far = 10 * np.abs(found[:, 2] - start[2] - side).round(1) + far                              # the elbow first
+            for goal in found[np.argsort(far)][:4 if elbow is None else 12]:
                 if np.abs(goal - q).max() < 1e-3:
                     ways.append(None)
                     break
@@ -170,7 +162,10 @@ class Search(Prompt):
         for line in left_out:
             print(f"  left out, {line}")
         seconds = sum(w[0][-1] for w in [*ways, back] if w) + 2 * len(ways)
-        print(f"  {len(ways)} poses, up to {1000 * max(np.linalg.norm(p - p0) for _, p in goals):.0f} mm from here, then back: about {seconds:.0f} s")
+        rest = self.planner.model.fk(start)[2]
+        swing = max(np.linalg.norm(self.planner.model.path(w[1][::10])[2] - rest, axis=2).max() for w in ways if w)
+        print(f"  {len(ways)} poses, up to {1000 * max(np.linalg.norm(p - p0) for _, p in goals):.0f} mm from here, then back: about {seconds:.0f} s\n"
+              f"  parts of the arm, also its ELBOW, move up to {100 * swing:.0f} cm to the side: is there room?")
         if input("No collision found. Enter = MOVE, n = no: ").strip():
             print("not moved")
             return None
@@ -210,7 +205,7 @@ class Search(Prompt):
         print("  the camera sees " + ("; ".join(f"{n} markers of {name} (numbers {low} to {high})" for n, name, low, high in seen[:3]) or "no markers"))
         print(f"  {len(found[0])} of {len(self.target.corners)} corners found: ready for `calib`" if found else "  this board is NOT found: check its numbers")
 
-    def calib(self, wait):
+    def calib(self, wait, new=False):
         missing = f"the camera does not see {MIN_CORNERS} corners of the ChArUco board, look at {CAMERA}, or is it another board? See `board`"
         if not wait and self.target.find(self.shoot()["rgb"]) is None:
             raise ValueError(missing)
@@ -224,26 +219,54 @@ class Search(Prompt):
                 raise ValueError(missing)                      # before the first motion: pose 1 is where the arm stands
             shot_first.append(True)
             if points is not None:
-                found.append((shot, points))
+                found.append((shot["q"], points))
             return shot
 
         R, p = self.flange(self.arm.current_q())
-        shots = self.tour([turned(R, p, c[:3], c[3]) for c in CALIB], look, wait)
+        goals = [turned(R, p, c[:3], c[3]) for c in CALIB] + [turned(R, p, c, pivot=0.0) for c in CORNERS]
+        shots = self.tour(goals, look, wait, np.radians([c[4] for c in CALIB] + [0] * len(CORNERS)))
         if shots is None:
             return
-        self.keep(f"{FOLDER}/calib_{time.strftime('%Y-%m-%d_%H-%M-%S')}", shots)
+        folder = f"{FOLDER}/calib_{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+        self.keep(folder, shots)
+        with open(folder + "/set.yaml", "w") as f:             # new: the camera was mounted anew, older sets do not count from here on
+            yaml.safe_dump({"board": list(self.target.spec), "new_mount": new}, f)
         k = shots[0]["K"]
-        K = np.array([[k[0], 0, k[2]], [0, k[1], k[3]], [0, 0, 1.0]])
-        (Rc, pc), offsets, report = calibrate_arm([[(s["q"], x) for s, x in found]], K, self.target, self.flange)
-        self.mount = {"R": Rc.tolist(), "p": pc.tolist(), "joint_offsets": offsets.tolist(), "report": report,
-                      "board": list(self.target.spec), "date": time.strftime("%Y-%m-%d %H:%M")}
+        names, sets = self.earlier(folder, k)
+        self.mount = calibrate_arm([found, *sets], np.array([[k[0], 0, k[2]], [0, k[1], k[3]], [0, 0, 1.0]]), self.target, self.nominal)
+        self.old, report = "", self.mount.report
         with open(MOUNT, "w") as f:
-            yaml.safe_dump(self.mount, f)
-        print(f"  camera on the flange [mm]: x {1000 * pc[0]:.1f}  y {1000 * pc[1]:.1f}  z {1000 * pc[2]:.1f}; looks "
-              f"{np.degrees(np.arccos(np.clip(Rc[2, 2], -1, 1))):.1f} deg off the flange's axis\n  the zero of joints 2 to 6 is off by "
-              f"{' '.join(f'{x:+.2f}' for x in np.degrees(offsets[1:6]))} deg\n  {report['views']} pictures agree within "
-              f"{report['pixels']:.2f} px; uncertainty about {report['position_mm']:.1f} mm, {report['angle_deg']:.2f} deg. "
-              f"{'Good.' if report['pixels'] < 1 else 'NOT good: repeat it, the board must not move.'}")
+            yaml.safe_dump({**self.mount.save(), "board": list(self.target.spec), "date": time.strftime("%Y-%m-%d %H:%M")}, f)
+        pc = 1000 * self.mount.p
+        for i in report["left_out"]:
+            print(f"  {names[i - 1]} does not fit to this one and is left out: was the camera or the board moved? After a new mount: `calib new`")
+        print(f"  camera on the flange [mm]: x {pc[0]:.1f}  y {pc[1]:.1f}  z {pc[2]:.1f}\n  {report['views']} pictures from {report['poses']} different poses "
+              f"in {report['sets']} run{'s' * (report['sets'] > 1)} agree within {report['pixels']:.2f} px\n  {'a whole run' if report['tested_on'] == 'sets' else 'a pose'} that was not used is "
+              f"predicted to {report['predicted']:.2f} px, about {650 * report['predicted'] / k[0]:.1f} mm at the board\n  "
+              + ("Good." if report["good"] else f"NOT good enough yet: {report['why']}.") + " It holds for joint angles like these: "
+              + ", ".join(f"J{i + 1} {a:.0f} to {b:.0f}" for i, (a, b) in enumerate(np.degrees([self.mount.low, self.mount.high]).T) if i))
+
+    def earlier(self, now, K):
+        """(names, sets for calibrate_arm) of the runs before the folder `now` with the same board and the same camera on the same mount."""
+        names, sets = [], []
+        folders = sorted(glob.glob(FOLDER + "/calib_*"), reverse=True)
+        for folder in [now, *(f for f in folders if f < now)]:
+            about = {}
+            if os.path.exists(folder + "/set.yaml"):
+                with open(folder + "/set.yaml") as f:
+                    about = yaml.safe_load(f)
+            if folder != now and about.get("board", list(self.target.spec)) == list(self.target.spec):
+                views = []
+                for name in sorted(glob.glob(folder + "/*.npz")):
+                    with np.load(name) as f:
+                        if np.allclose(f["K"], K, atol=0.5) and (points := self.target.find(f["rgb"])) is not None:
+                            views.append((f["q"], points))
+                if views:
+                    names.append(os.path.basename(folder))
+                    sets.append(views)
+            if about.get("new_mount"):
+                break
+        return names, sets
 
     # --- search
 
@@ -252,8 +275,7 @@ class Search(Prompt):
         from window_washer import surface_detector
         from window_washer.surface_detector import SurfaceDetector, View, load_segmentation
         if self.mount is None:
-            raise ValueError("first `calib`: nobody knows yet where the camera sits on the arm")
-        Rc, pc = np.array(self.mount["R"]), np.array(self.mount["p"])
+            raise ValueError(self.old or "first `calib`: nobody knows yet where the camera sits on the arm")
         R, p = self.flange(self.arm.current_q())
         shots = self.tour([(R, p + R @ np.array([x, y, 0.0])) for x, y in SEARCH], lambda: self.shoot())
         if shots is None:
@@ -263,7 +285,8 @@ class Search(Prompt):
         self.segment = self.segment or load_segmentation(os.path.join(get_package_share_directory("window_washer"), "models", "surface_seg.onnx"))
         detector = SurfaceDetector()
         for s in shots:
-            Rv, pv = s["R"] @ Rc, s["R"] @ pc + s["p"]
+            Rv, pv = self.mount.camera(s["q"])
+            s["rgb"] = self.mount.lens.straighten(s["rgb"], s["K"])        # the aligned depth has no distortion
             label = self.segment(s["rgb"], Rv)
             detector.add(View(label, *smaller(s["depth"], s["K"], label.shape), Rv, pv))
         window, text = detector.detect()
@@ -274,6 +297,12 @@ class Search(Prompt):
             surface_detector.MAX_VIEW_SPREAD = strict
             if window is not None:
                 rough, text = f"ONLY ROUGHLY, not good enough to touch it ({text})", loose
+        doubts = [] if self.mount.report["good"] else [f"the calibration is not good enough yet ({self.mount.report['why']})"]
+        if over := [f"J{i} {np.degrees(x):.0f} deg" for i, x in self.mount.outside([s["q"] for s in shots]) if x > OUTSIDE]:
+            doubts.append(f"the arm stood outside of the calibrated joint angles ({', '.join(over)}): calibrate here as well")
+        if doubts:
+            rough = "; ".join([rough or "ONLY ROUGHLY, not good enough to touch it", *doubts])
+            print("  " + "\n  ".join(doubts))
         result = {"found": window is not None, "rough": rough, "text": text, "views": len(detector.views),
                   "seen": {name: round(100 * float(np.mean([(v.label == c).mean() for v in detector.views])), 1)
                            for name, c in (("frame", 1), ("glass", 2), ("board", 4))}}
