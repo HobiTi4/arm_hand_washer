@@ -14,7 +14,7 @@ def straight_back(window, q, arm, distance):
     for x in s[1:]:
         (qi,), (ok,) = arm.ik(path[-1][None], p + x * window.normal, R)
         if not ok:
-            raise ValueError(f"the arm cannot go straight back from the surface, only {1000 * x:.0f} mm: move it by hand")
+            raise ValueError(f"out of reach after {1000 * x:.0f} mm")
         path.append(qi)
     return t, np.array(path)
 

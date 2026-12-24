@@ -47,7 +47,8 @@ from window_washer.topics import (DONE, FORCE_ZERO_SERVICE, IDLE, LANE, MOVING_S
 from window_washer.window import Window, quat_xyzw_from_matrix
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
 
-NEAR, BACK = 0.04, 0.05         # [m] a blade closer to the surface than NEAR first goes straight back until it is BACK off it
+NEAR = 0.04                     # [m] after a stop a blade closer to the surface than this first goes straight back ...
+BACK = (0.05, 0.02)             # [m] ... until it is this far off it: the short way if the long one is not free (1 of 8 poses at 0.75 m)
 SAME_WINDOW = 0.001             # [m] a corner of /window may differ by this and it is still the same window
 VIEW_TIME, LAST_VIEW_TIME = 3.0, 30.0   # [s] at a view pose, at the last one: window_gate needs 30 results
 STAND_TIME = 1.2                # [s] the arm stands still before the force is zeroed (contact_monitor averages 1 s)
@@ -89,7 +90,7 @@ class WipeScenario(Node):
         self.create_service(Trigger, RESET_SERVICE, self.on_reset, callback_group=group())
         self.create_timer(0.2, self.watch, group(), Clock(clock_type=ClockType.STEADY_TIME))
         answers = ReentrantCallbackGroup()
-        self.services = {name: self.create_client(Trigger, name, callback_group=answers)
+        self.triggers = {name: self.create_client(Trigger, name, callback_group=answers)
                          for name in (FORCE_ZERO_SERVICE, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE)}
 
     # ------------------------------------------------------------------------------------------------ state
@@ -216,14 +217,14 @@ class WipeScenario(Node):
         needed = [NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE] if searching else []
         if self.get_parameter("press_depth").value >= 0:
             needed.append(FORCE_ZERO_SERVICE)               # contact only with a known force
-        missing = [name for name in needed if not self.services[name].service_is_ready()]
+        missing = [name for name in needed if not self.triggers[name].service_is_ready()]
         if missing:
             raise ArmError(f"nobody offers {', '.join(missing)}")
         self.arm.wait_ready(2.0, need_window=not searching)     # joint states, controller, MoveIt and its scene
 
     def call(self, name):
         """(success, message) of a Trigger service."""
-        client = self.services[name]
+        client = self.triggers[name]
         if not client.service_is_ready():
             return False, f"{name} is not running"
         try:
@@ -255,18 +256,29 @@ class WipeScenario(Node):
 
     def back_off(self):
         """If the last run was stopped with the blade on or near the surface: slowly straight back from it."""
-        gap = self.gap()
-        if gap < NEAR:
-            self.get_logger().info(f"the blade is {1000 * gap:.0f} mm in front of the surface: straight back first")
-            t, q = straight_back(self.window, self.arm.current_q(), self.kinematics, BACK - gap)
-            self.run_checked(t, q, "way back from the surface", check_retreat(t, q, self.window, self.limits, self.safety))
+        gap, why = self.gap(), ""
+        if gap >= NEAR:
+            return
+        self.get_logger().info(f"the blade is {1000 * gap:.0f} mm in front of the surface: straight back first")
+        for back in BACK:
+            if gap > back - 0.002:
+                return                                      # the longer way is not free, but a transfer may start here
+            try:
+                t, q = straight_back(self.window, self.arm.current_q(), self.kinematics, back - gap)
+                self.check_path(q, check_retreat(t, q, self.window, self.limits, self.safety))
+            except (ArmError, ValueError) as e:
+                why = e
+            else:
+                return self.arm.run_path(t, q, "way back from the surface")
+        raise ArmError(f"the blade is {1000 * gap:.0f} mm in front of the surface and the arm cannot go straight back: {why}. "
+                       "Move it by hand, best to home_q")
 
-    def run_checked(self, t, q, what, problems):
+    def check_path(self, q, problems):
+        """ArmError if there are problems or MoveIt does not accept every pose of the path q (n, 7)."""
         if not all(self.arm.are_valid(q[::5], need_window=False)):
             problems = [*problems, "MoveIt sees a collision or a joint limit"]
         if problems:
-            raise ArmError(f"{what} refused: {'; '.join(problems)}. Move the arm by hand, best to home_q")
-        self.arm.run_path(t, q, what)
+            raise ArmError("; ".join(problems))
 
     def search(self):
         """The arm goes through the view poses until window_gate publishes a window that is newer than the last one."""
@@ -295,7 +307,8 @@ class WipeScenario(Node):
         """Straight in the joints, as the view poses were tested: a planner might make a detour through a window it does not know."""
         t, path = joint_line(self.arm.current_q(), q, self.kinematics, self.arm.transfer_speed, self.limits.max_joint_speed)
         if len(t) > 1:
-            self.run_checked(t, path, "way to the view pose", check_transfer(t, path, NEAREST_SURFACE, self.limits, self.safety))
+            self.check_path(path, check_transfer(t, path, NEAREST_SURFACE, self.limits, self.safety))
+            self.arm.run_path(t, path, "way to the view pose")
 
     def make_plan(self):
         """PLANNING -> WAIT_CONFIRM. The arm stands. Starts again whenever /window changes."""
