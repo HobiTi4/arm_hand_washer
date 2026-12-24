@@ -85,8 +85,11 @@ def test_no_jump_along_the_trajectory(ros, arm):
             if events and time.monotonic() - t0 > min(events):
                 events.pop(min(events))()
             ros.spin_once(node, timeout_sec=0.02)
+        took = time.monotonic() - t0
         assert result.done() and not events
-        return result.result().result.error_code, time.monotonic() - t0, np.array([row for row in track if row[0] >= t0]).T
+        while time.monotonic() - t0 < took + 0.5:           # the result may come before the joint states of the last jump
+            ros.spin_once(node, timeout_sec=0.02)
+        return result.result().result.error_code, took, np.array([row for row in track if row[0] >= t0]).T
 
     def freeze():
         pid = int(subprocess.check_output(["pgrep", "-g", str(launch.pid), "-f", "lib/controller_manager/ros2_control_node"]))
