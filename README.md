@@ -34,21 +34,79 @@ docker exec -it wipe bash                         # другий терміна�
 
 ### Справжня рука
 
-1. Зробити сцену цього місця — від чого MoveIt тримає руку подалі. Без неї програма відмовляється стартувати: сцени `window` і `board` мають стійку, раму й підвіконня із симуляції.
+Команди з `arm:=real` **рухають справжню руку**: їх запускає тільки людина біля аварійної кнопки. Перший прогін — завжди «сухий», за 5 см від поверхні, із зупинками в кутах. Торкатися скла можна лише після кроку 7.
+
+1. **Окрема тека для кожної поверхні**, інакше розміри вікна потраплять до дошки. У терміналі, з якого запускаєте `run.sh`:
 
    ```bash
-   docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind <window або board> --stand-height <м>
+   export ARM_WIPE_DIR=~/arm_wipe_board       # для вікна — ~/arm_wipe_window
    ```
-
-   Потім у `~/arm_wipe/scene/surroundings.yaml` вписати виміряне на місці: стійку або стіл під рукою (`stand`), раму (`frame`), підвіконня (`sill`) чи полицю (`tray`).
-2. Запустити. Команда **рухає справжню руку**, її запускає тільки людина біля аварійної кнопки. Усі `manual_*` міряють рулеткою, пояснення до них — у `poc_defaults.yaml`; готових значень немає навмисно.
+2. **Сцена цього місця** — від чого MoveIt тримає руку подалі. Без неї програма відмовиться стартувати.
 
    ```bash
-   docker/run.sh arm:=real robot_ip:=<адреса контролера> scene:=/data/scene rviz:=false window:=manual manual_kind:=<window або board> \
-       manual_distance:=<м> manual_offset_left:=<м> manual_center_height:=<м> manual_width:=<м> manual_height:=<м> \
-       manual_yaw_deg:=<градуси> manual_tilt_deg:=<градуси>
-   docker/run.sh arm:=real robot_ip:=<адреса контролера> scene:=/data/scene rviz:=false window:=camera      # вікно шукає камера
+   docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --stand-height <м>     # або --kind window
    ```
+
+   У `~/arm_wipe_board/scene/surroundings.yaml` впишіть виміряне: `stand` — стійка або стіл під рукою (x, y, висота), `frame` — рама (`lip` — наскільки вона виступає перед поверхнею), `tray` — полиця дошки чи `sill` — підвіконня (`depth` — від задньої площини рами до переднього краю; у дошки це від стіни). Другий запуск `make_scene.py` цього файлу не перезапише.
+3. **Поверхня, виміряна рулеткою** — у `~/arm_wipe_board/poc.yaml`:
+
+   ```yaml
+   /**:
+     ros__parameters:
+       press_depth: -0.05         # «сухий» прогін: 5 см перед поверхнею
+       stop_at_corners: true
+       manual_kind: board         # або window
+       manual_distance: 0.80
+       manual_offset_left: 0.0
+       manual_center_height: 0.40
+       manual_width: 1.20
+       manual_height: 0.90
+       manual_yaw_deg: 0.0
+       manual_tilt_deg: 0.0
+   ```
+
+   | Параметр | Що міряти (метри, градуси; ліво й право — з боку руки) |
+   |---|---|
+   | `manual_distance` | від осі першого суглоба вперед до центра поверхні |
+   | `manual_offset_left` | наскільки центр поверхні лівіше від цієї осі; правіше — з мінусом |
+   | `manual_center_height` | центр поверхні над **низом плити основи руки**, не над підлогою; нижче — з мінусом |
+   | `manual_width`, `manual_height` | видиме скло або дошка всередині рами |
+   | `manual_yaw_deg` | більше 0 — лівий край ближче до руки, ніж правий |
+   | `manual_tilt_deg` | більше 0 — верхній край ближче до руки, ніж нижній |
+4. **Запуск.** Термінал надрукує чотири кути поверхні: звірте їх із рулеткою.
+
+   ```bash
+   docker/run.sh arm:=real robot_ip:=<адреса контролера> scene:=/data/scene rviz:=false window:=manual
+   ```
+5. **Другий термінал:** `docker exec -it wipe bash`, у ньому
+
+   ```bash
+   ros2 service call /wipe/start std_srvs/srv/Trigger      # рука стоїть, програма планує
+   ```
+
+   Прочитайте `THE PLAN` у першому терміналі: має бути `DRY RUN` і `it stops in 4 corners`. Другий такий самий `start` — **рука рушає**. Відповідь `NOT started: …` у перші секунди після запуску — вузли ще не знайшли одне одного, повторіть. До другого `start` рядки `not zeroed` і червоний `NO FORCE DATA … NOT limited` у першому терміналі — це нормально: нуль сили береться, коли рука вирушає.
+6. **Кути.** Рука зупиняється в кожному з чотирьох кутів, стан — `MEASURE`. Лише в цьому стані можна підійти. Виміряйте лінійкою відстань до поверхні **на обох кінцях гуми**: має бути 50 мм. **Усі прибирають руки**, і лише тоді наступний `start`. У всіх інших станах рука може рушити сама.
+7. **Похибка** — найбільша з восьми різниць із 50 мм.
+   - **Понад 3 мм — не торкатися.** Виправте `poc.yaml` і повторіть з кроку 4. Усюди 44 мм замість 50 — поверхня на 6 мм ближче, зменшіть `manual_distance` на 0,006. Ліворуч більше, ніж праворуч, — зменшіть `manual_yaw_deg`; вгорі більше, ніж унизу, — зменшіть `manual_tilt_deg`.
+   - **До 3 мм** — можна з контактом: `press_depth: 0.005`. Це для леза з жорсткістю 4000 Н/м, а вона лише припущення: спершу натисніть інструментом на кухонні ваги, 5 мм мають давати близько 2 кг. Якщо близько 4 кг — `press_depth: 0.003` і лише за похибки до 1 мм.
+
+Звіт про прогін — у другому терміналі, картинки з'являться в `~/arm_wipe_board/log/wipe_runs/<прогін>/`:
+
+```bash
+python3 /app/sim/xarm7_window_head/scripts/run_report.py /data/log/wipe_runs/<прогін>
+```
+
+Хибного вікна звіт про «сухий» прогін не покаже: він знає тільки введені числа, а не справжню поверхню.
+
+Зупинити: `ros2 topic pub -r 10 /wipe/stop std_msgs/msg/String '{data: оператор}'`; після цього `ros2 service call /wipe/reset std_srvs/srv/Trigger`, руку це не рухає. `docker stop wipe` триває близько 12 с і лише завершує програму: руку зупиняє аварійна кнопка або `/wipe/stop`. Вікно може шукати й камера (`window:=camera` замість `window:=manual`), але на справжній руці її ще не перевірено.
+
+**Репетиція без руки** — ті самі кроки, лише `arm:=mujoco` замість `arm:=real robot_ip:=…`. Імітована дошка стоїть там, де її поставив `make_scene.py`, а не там, де каже `poc.yaml`. **Тому числа мають бути однакові**, інакше «сухий» прогін торкнеться дошки або пройде далеко від неї:
+
+```bash
+docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --stand-height <м> \
+    --distance 0.80 --width 1.20 --height 0.90 --center-height 0.40      # = manual_distance, _width, _height, _center_height
+docker/run.sh arm:=mujoco scene:=/data/scene rviz:=false window:=manual
+```
 
 - `rviz:=false`: RViz малює процесором і забирає його в керування рукою.
 - Програма не стартує, якщо вільно менше за 2 ГБ пам'яті: коли комп'ютер завмирає, рука потім стрибає. Не стартує й тоді, коли в цьому контейнері вже працює якась рука, справжня чи імітована.

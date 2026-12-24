@@ -54,6 +54,10 @@ def test_coverage_force_and_lanes_of_a_wiping_run():
     assert f["source"] == "simulated" and f["mean"] == pytest.approx(22.5, abs=0.2) and (f["min"], f["max"]) == (20, 30)
     assert f["share_in_band"] == pytest.approx(0.75, abs=0.01) and f["std"] == pytest.approx(4.33, abs=0.1)
     assert [(x["index"], round(x["u"], 3)) for x in n["lanes"]] == [(0, -0.2), (1, 0.0)] and n["lanes"][1]["mean_force"] == pytest.approx(25, abs=0.2)
+    assert [x["number"] for x in n["lanes"]] == [1, 2]
+    info["events"] = [[t, text.replace("LANE: 0", "LANE: 0, lane 2 of 4 from the left").replace("LANE: 1", "LANE: 1, lane 3 of 4 from the left")]
+                      for t, text in info["events"]]
+    assert [(x["index"], x["number"], x["total"]) for x in run_report.analyse(info, data)[0]["lanes"]] == [(0, 2, 4), (1, 3, 4)]
     assert n["max_tcp_speed"] == pytest.approx(0.2, abs=0.01) and n["max_tcp_speed_in_lanes"] == pytest.approx(0.05, abs=0.002)
     assert n["duration"] == pytest.approx(data["t"][-1])
     assert n["problems"] == ["only 75 % of the lane time with 15-25 N"] and n["cautions"] == []

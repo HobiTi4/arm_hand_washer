@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import rclpy
+from action_msgs.srv import CancelGoal
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -24,7 +25,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from window_washer import executor
 from window_washer.contact_force import JOINTS
-from window_washer.executor import ArmError, ArmExecutor
+from window_washer.executor import ArmError, ArmExecutor, MotionCancelled
 from window_washer.stall_guard import goal_tolerances
 from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 from window_washer.window import Window
@@ -32,7 +33,7 @@ from window_washer.wipe_plan import LanePath, WipePlan
 
 pytestmark = pytest.mark.timing      # 0.3 s without joint states end a lane, also when the computer of the test stands still
 POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
-LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
+LANE = SimpleNamespace(name="the lane", t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
 
 
 class FakeController(Node):
@@ -208,6 +209,28 @@ def test_stop_that_overtakes_the_goal(rig):
     assert controller.cancelled == 1
 
 
+@pytest.mark.parametrize("reason", [None, "too close"])
+def test_a_motion_that_another_node_cancels(rig, reason):
+    """As safety_monitor does it. Its reason comes on STOP_TOPIC, usually before the motion is reported as cancelled."""
+    controller, arm = rig
+    controller.ends = None
+
+    def cancel():
+        while controller.running is None:
+            time.sleep(0.01)
+        arm._cancel.call_async(CancelGoal.Request())
+        while not controller.cancelled:
+            time.sleep(0.01)
+        if reason:
+            arm.stop(reason)
+    threading.Thread(target=cancel, daemon=True).start()
+    with pytest.raises(ArmError, match=reason or "the lane: cancelled by another node") as error:
+        arm.run_lane(LANE)
+    assert isinstance(error.value, MotionCancelled) == (reason is None) and controller.cancelled == 1
+    with pytest.raises(ArmError, match="refused: stopped"):
+        arm.run_lane(LANE)
+
+
 def test_controller_that_ignores_the_stop(rig):
     controller, arm = rig
     controller.ends, controller.accepts_cancel = None, False
@@ -223,7 +246,7 @@ def test_controller_that_ignores_the_stop(rig):
 
 def test_arm_not_at_the_start_of_the_lane(rig):
     controller, arm = rig
-    fails(arm, "0.050 rad away", SimpleNamespace(u=0.0, t=LANE.t, q=LANE.q + 0.05))
+    fails(arm, "0.050 rad away", SimpleNamespace(name="the lane", t=LANE.t, q=LANE.q + 0.05))
     assert controller.goals == 0
 
 
@@ -309,7 +332,7 @@ def test_run_plan_refuses_an_unsafe_plan(rig, monkeypatch):
     controller, arm = rig
     window = plan_rig(arm, monkeypatch)
     lane = LanePath(0.0, 0.4, -0.4, LANE.t, 50 * LANE.q, np.array([False, True, True, True, False]))
-    with pytest.raises(ArmError, match="the plan is not safe: lane 0: "):
+    with pytest.raises(ArmError, match="the plan is not safe: lane 1 of 1 from the left: "):
         arm.run_plan(WipePlan(window, -0.05, (lane,), 1.0))
     assert controller.goals == 0
 

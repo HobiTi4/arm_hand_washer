@@ -1,4 +1,6 @@
 """Timed lanes in the simulated scene for the tests, made with simlib.ik only (not with the planner)."""
+from dataclasses import replace
+
 import numpy as np
 import simlib
 from window_washer.strokes import APPROACH_DIST, tcp_rotation
@@ -52,8 +54,9 @@ def make_lane(u, press_depth=0.005, speed=0.04, approach_speed=0.015, retract_sp
 
 
 def make_plan(press_depth=0.005, **kwargs):
-    lanes = tuple(make_lane(u, press_depth, v_bottom=-0.48 if press_depth >= 0 else -0.33, **kwargs)
-                  for u in (PRESS_STARTS if press_depth >= 0 else DRY_STARTS))
+    us = PRESS_STARTS if press_depth >= 0 else DRY_STARTS
+    lanes = tuple(replace(make_lane(u, press_depth, v_bottom=-0.48 if press_depth >= 0 else -0.33, **kwargs), number=i, total=len(us))
+                  for i, u in enumerate(us, 1))
     return WipePlan(WINDOW, press_depth, lanes, 0.7)
 
 
