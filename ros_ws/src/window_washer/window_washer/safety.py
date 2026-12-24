@@ -330,7 +330,7 @@ class Watchdog:
         self._q = self._stamp = None       # of the last joint states
         self._silent_ticks = 0
         self._track = deque()              # (now, measured, TCP position, joints) of the last SPEED_WINDOW, see on_joints
-        self._last = None                  # (now, stamp, measured, time since the one before) of the last joint states
+        self._last = None                  # (now, stamp, measured) of the last joint states
         self._ceiling = {}                 # see _allowed
 
     def raise_alarm(self, reason):
@@ -403,14 +403,12 @@ class Watchdog:
             return
         tcp, blade, _ = self.kin.fk(q)
         # `measured` runs with the time stamps, which are right even if a message is late, but without the steps of their
-        # clock: over a step it runs with the reception, or like before if messages come in a burst.
+        # clock: over a step it runs with the reception.
         stamp = now if stamp is None else stamp
-        last_now, last_stamp, measured, before = self._last or (now, stamp, 0.0, 0.0)
-        passed = stamp - last_stamp
-        if abs(passed - (now - last_now)) > CLOCK_STEP:
-            passed = max(now - last_now, before)
-        measured += passed
-        self._last = now, stamp, measured, passed
+        last_now, last_stamp, measured = self._last or (now, stamp, 0.0)
+        step = abs((stamp - last_stamp) - (now - last_now)) > CLOCK_STEP
+        measured += now - last_now if step else stamp - last_stamp
+        self._last = now, stamp, measured
         track.append((now, measured, tcp, q))
         while len(track) > 1 and now - track[1][0] >= SPEED_WINDOW - 1e-6:
             track.popleft()
