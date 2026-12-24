@@ -45,6 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument("show_rviz", default_value="true"),
         Node(package="window_washer", executable="mujoco_arm", output="screen",
              parameters=[parameters, {"scene_xml": LaunchConfiguration("scene_xml")}]),
+        tool.planner_setting(),
         OpaqueFunction(function=_moveit),
         *tool.camera_tf_nodes(),
     ])
