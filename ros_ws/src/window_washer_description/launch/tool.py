@@ -9,6 +9,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess, Shutdown
 from launch.logging import launch_config
 from launch_ros.actions import Node
+from uf_ros_lib.moveit_configs_builder import MoveItConfigsBuilder
 
 PATH_ERROR = 0.025      # [rad] any joint of the arm may be this far from where the trajectory has it now
 
@@ -72,3 +73,10 @@ def tool_launch_arguments():
         "geometry_mesh_tcp_xyz": vec(tool["tcp_xyz"]),
         "geometry_mesh_tcp_rpy": vec(tool["tcp_rpy"]),
     }
+
+
+def simulated_moveit_config(context):
+    """The configuration that xarm_moveit_config/launch/_robot_moveit_fake.launch.py builds ("limited": +-180 deg), with the tool."""
+    return MoveItConfigsBuilder(context=context, controllers_name="fake_controllers", limited=True,
+                                ros2_control_plugin="uf_robot_hardware/UFRobotFakeSystemHardware",
+                                **tool_launch_arguments()).to_moveit_configs()

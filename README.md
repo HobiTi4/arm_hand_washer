@@ -30,18 +30,28 @@ docker exec -it wipe bash                         # другий терміна�
 | `poc_defaults.yaml` | усі параметри з поясненнями (копія з образу, міняти її марно) |
 | `log/`, `log/wipe_runs/` | журнали й записані прогони |
 
-Своя сцена (розміри й відстань виміряні на місці): `docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --distance 0.8 --stand-height 0.9`, далі `docker/run.sh scene:=/data/scene`.
+Своя сцена для симуляції: `docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --distance 0.8 --width 0.6`, далі `docker/run.sh scene:=/data/scene`. RViz можна закрити, прогін триває. Якщо його вікно не з'являється (Linux): один раз за сесію `xhost +local:docker`; без екрана — `rviz:=false`.
 
-**Справжня рука.** Команда **рухає справжню руку**, її запускає тільки людина біля аварійної кнопки:
+### Справжня рука
 
-```bash
-docker/run.sh arm:=real robot_ip:=<адреса контролера> window:=manual manual_kind:=window manual_distance:=0.80 manual_offset_left:=0 \
-    manual_center_height:=0.45 manual_width:=0.8 manual_height:=1.0 manual_yaw_deg:=0 manual_tilt_deg:=0
-docker/run.sh arm:=real robot_ip:=<адреса контролера> window:=camera      # вікно шукає камера
-```
+1. Зробити сцену цього місця — від чого MoveIt тримає руку подалі. Без неї програма відмовляється стартувати: сцени `window` і `board` мають стійку, раму й підвіконня із симуляції.
 
-- `scene:=` дає MoveIt розміри рами, підвіконня чи полиці та стійки: для справжнього місця зробіть свою сцену, типова — з симуляції.
-- Програма не стартує, якщо вільно менше за 2 ГБ пам'яті: коли комп'ютер завмирає, рука потім стрибає.
+   ```bash
+   docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind <window або board> --stand-height <м>
+   ```
+
+   Потім у `~/arm_wipe/scene/surroundings.yaml` вписати виміряне на місці: стійку або стіл під рукою (`stand`), раму (`frame`), підвіконня (`sill`) чи полицю (`tray`).
+2. Запустити. Команда **рухає справжню руку**, її запускає тільки людина біля аварійної кнопки. Усі `manual_*` міряють рулеткою, пояснення до них — у `poc_defaults.yaml`; готових значень немає навмисно.
+
+   ```bash
+   docker/run.sh arm:=real robot_ip:=<адреса контролера> scene:=/data/scene rviz:=false window:=manual manual_kind:=<window або board> \
+       manual_distance:=<м> manual_offset_left:=<м> manual_center_height:=<м> manual_width:=<м> manual_height:=<м> \
+       manual_yaw_deg:=<градуси> manual_tilt_deg:=<градуси>
+   docker/run.sh arm:=real robot_ip:=<адреса контролера> scene:=/data/scene rviz:=false window:=camera      # вікно шукає камера
+   ```
+
+- `rviz:=false`: RViz малює процесором і забирає його в керування рукою.
+- Програма не стартує, якщо вільно менше за 2 ГБ пам'яті: коли комп'ютер завмирає, рука потім стрибає. Не стартує й тоді, коли в цьому контейнері вже працює якась рука, справжня чи імітована.
 - У RViz навмисно немає кнопки Execute. Якщо `safety_monitor` чи інший обов'язковий вузол завершиться, завершиться все, і рука стане на місці (перевірено на імітованих руках, на справжній — ще ні).
 - Вузли ROS видно лише на цьому комп'ютері (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`): симуляція на іншому ноутбуці в тій самій мережі не заважає руці.
 - Камера на WSL: у Windows від адміністратора `usbipd list`, `usbipd bind --busid <id>`, `usbipd attach --wsl --busid <id>`; до запуску має з'явитися `/dev/video0`.

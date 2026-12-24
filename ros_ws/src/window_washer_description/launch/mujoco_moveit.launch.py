@@ -13,7 +13,6 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from uf_ros_lib.moveit_configs_builder import MoveItConfigsBuilder
 
 _spec = importlib.util.spec_from_file_location("tool", os.path.join(os.path.dirname(__file__), "tool.py"))
 tool = importlib.util.module_from_spec(_spec)
@@ -26,10 +25,7 @@ def _include(package, launch_file, arguments):
 
 
 def _moveit(context):
-    # the same configuration as xarm_moveit_config/launch/_robot_moveit_fake.launch.py builds ("limited": +-180 deg)
-    config = MoveItConfigsBuilder(context=context, controllers_name="fake_controllers", limited=True,
-                                  ros2_control_plugin="uf_robot_hardware/UFRobotFakeSystemHardware",
-                                  **tool.tool_launch_arguments()).to_moveit_configs()
+    config = tool.simulated_moveit_config(context)
     return [_include("xarm_description", "_robot_description.launch.py", {"robot_description": yaml.dump(config.robot_description)}),
             _include("xarm_moveit_config", "_robot_moveit_common2.launch.py",
                      {"moveit_config_dump": yaml.dump(config.to_dict()), "no_gui_ctrl": "false",

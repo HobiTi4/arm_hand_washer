@@ -1,6 +1,7 @@
 """wipe.launch.py: what it would start and with which values. The description is only evaluated: NO process is started, so the
 branch of the real arm can be checked as well (its address here is from a range that is reserved for documentation)."""
 import os
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,10 @@ from launch_ros.substitutions import ExecutableInPackage
 SHARE = get_package_share_directory("window_washer")
 DESCRIPTION = get_package_share_directory("window_washer_description")
 ADDRESS = "192.0.2.7"
-REAL = dict(arm="real", robot_ip=ADDRESS, window="camera", rviz="false")
+PLACE = tempfile.mkdtemp()                                      # a scene made for the place, as by make_scene.py
+for name in ("scene.xml", "window.yaml", "surroundings.yaml"):
+    open(os.path.join(PLACE, name), "w").close()
+REAL = dict(arm="real", robot_ip=ADDRESS, window="camera", rviz="false", scene=PLACE)
 DRIVER = ("/joint_states", "/xarm/joint_states")
 JOINT_STATE_USERS = {"contact_monitor", "safety_monitor", "run_recorder", "wipe_scenario"}
 REQUIRED = {"contact_monitor", "safety_monitor", "wipe_scenario"}
@@ -40,9 +44,10 @@ def executables_need_not_exist(monkeypatch):
         perform_substitutions(context, s) for s in (self.package, self.executable)))
 
 
-def would_start(memory=8.0, missing="", **arguments):
-    """{executable, or name of a bash command: command line, node name, parameters, required, remappings} of all processes `ros2 launch ... wipe.launch.py`
-    starts on a computer with `memory` GB free, with a version of the package that has all nodes but `missing`."""
+def would_start(memory=8.0, missing="", other_arm=False, **arguments):
+    """{executable, or name of a bash command: command line, node name, parameters, required, remappings} of all processes that
+    `ros2 launch window_washer wipe.launch.py` starts on a computer with `memory` GB free, where an arm already runs (other_arm)
+    or not, with a version of the package that has all nodes but `missing`."""
     context = LaunchContext()
     context.launch_configurations.update(arguments)
     context.extend_locals({"ros_specific_arguments": {"name": "", "ns": ""}})       # Node.execute would fill them in
@@ -60,7 +65,8 @@ def would_start(memory=8.0, missing="", **arguments):
                 cmd=cmd, node_name=getattr(entity, "node_name", None), parameters=parameters_of(cmd), required=bool(entity._ExecuteLocal__on_exit),
                 remappings=getattr(entity, "expanded_remapping_rules", None) or [])
     launch_file = load_python_launch_file_as_module(os.path.join(SHARE, "launch", "wipe.launch.py"))
-    launch_file.available_memory, launch_file.installed = lambda: memory, lambda executable: executable != missing
+    launch_file.available_memory, launch_file.arm_running = lambda: memory, lambda: other_arm
+    launch_file.installed = lambda executable: executable != missing
     walk(launch_file.generate_launch_description())
     return found
 
@@ -91,11 +97,17 @@ def test_the_real_arm_gets_the_address_the_camera_driver_and_the_joint_states_of
     assert list(p["joint_state_publisher"].parameters["source_list"]) == ["xarm/joint_states"]
     camera = p["realsense2_camera_node"]
     assert camera.parameters["align_depth.enable"] is True and camera.node_name == "/camera/camera"
+    assert camera.parameters["rgb_camera.color_profile"] == "1280x720x15"
+    assert p["perception"].parameters["segmentation"] == "onnx"
     assert p["wipe_scenario"].parameters["window_from"] == "camera" and "window_gate" in p
+    assert p["scene_objects"].parameters["scene_file"] == f"{PLACE}/surroundings.yaml"
 
 
-def test_rviz_of_a_run_has_no_execute_button():
-    cmd = would_start(**{**REAL, "rviz": "true"})["rviz2"].cmd
+def test_rviz_has_no_execute_button_and_does_not_end_the_run():
+    rviz = would_start(**{**REAL, "rviz": "true"})["rviz2"]
+    assert not rviz.required
+    assert "other_geometry_link" in str(rviz.parameters["robot_description"])        # the arm with the tool
+    cmd = rviz.cmd
     with open(cmd[cmd.index("-d") + 1]) as f:
         displays = [d["Class"] for d in yaml.safe_load(f)["Visualization Manager"]["Displays"]]
     assert "moveit_rviz_plugin/PlanningScene" in displays and "moveit_rviz_plugin/MotionPlanning" not in displays
@@ -108,6 +120,12 @@ def test_rviz_of_a_run_has_no_execute_button():
     (dict(robot_ip=ADDRESS), "only for arm:=real"),
     (dict(REAL, memory=1.9), "1.9 GB of memory"),
     (dict(REAL, missing="safety_monitor"), "no safety_monitor"),
+    (dict(REAL, scene="window"), "make_scene.py"),
+    (dict(REAL, scene="board"), "make_scene.py"),
+    (dict(REAL, segmentation="oracle"), "segmentation:=oracle"),
+    (dict(REAL, other_arm=True), "already running"),
+    (dict(arm="fake", other_arm=True), "already running"),
+    (dict(window="manual", manual_kind="board"), "made for a window"),
     (dict(press_dept="0.005"), "press_dept"),                               # ros2 launch itself ignores a mistyped name
     (dict(press_depth="0,005"), "press_depth"),
     (dict(scene="/nowhere"), "/nowhere/scene.xml"),
@@ -155,6 +173,8 @@ def test_a_board_a_folder_of_make_scene_and_the_simulated_camera(tmp_path):
     assert p["mujoco_arm"].parameters["scene_xml"] == p["sim_camera"].parameters["scene_xml"] == f"{DESCRIPTION}/mjcf/scene_board.xml"
     assert p["scene_objects"].parameters["scene_file"] == f"{DESCRIPTION}/config/board_scene.yaml"
     assert "window_source" not in p and "realsense2_camera_node" not in p
+    assert p["perception"].parameters["segmentation"] == "oracle"
+    assert would_start(window="camera", segmentation="onnx")["perception"].parameters["segmentation"] == "onnx"
 
     for name in ("scene.xml", "window.yaml", "surroundings.yaml"):
         (tmp_path / name).touch()
@@ -165,7 +185,7 @@ def test_a_board_a_folder_of_make_scene_and_the_simulated_camera(tmp_path):
 
 
 def test_the_manual_window_gets_its_values():
-    p = would_start(window="manual", manual_kind="board", manual_distance="0.8", manual_offset_left="0", manual_yaw_deg="-3")
+    p = would_start(scene="board", window="manual", manual_kind="board", manual_distance="0.8", manual_offset_left="0", manual_yaw_deg="-3")
     v = p["window_manual"].parameters
     assert (v["manual_kind"], v["manual_distance"], v["manual_offset_left"], v["manual_yaw_deg"]) == ("board", 0.8, 0.0, -3.0)
     assert p["window_manual"].required and "window_source" not in p

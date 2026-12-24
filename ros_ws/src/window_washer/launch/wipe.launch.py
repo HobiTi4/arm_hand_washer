@@ -9,7 +9,9 @@ The arm waits for the operator: nothing moves before START_SERVICE (topics.py) i
 """
 import importlib.util
 import os
+import time
 
+import rclpy
 import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
@@ -17,6 +19,7 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchD
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.logging import launch_config
 from launch_ros.actions import Node
+from rclpy.signals import SignalHandlerOptions
 
 from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 
@@ -44,7 +47,10 @@ ARGUMENTS = [
                           description="sim: as in the scene; manual: measured by hand (manual_*); camera: found by perception"),
     DeclareLaunchArgument("scene", default_value="window",
                           description="window, board or a folder written by make_scene.py: the simulated world; for every arm the "
-                                      "sizes of frame, sill or tray and stand that MoveIt avoids"),
+                                      "sizes of frame, sill or tray and stand that MoveIt avoids. The real arm needs a folder"),
+    DeclareLaunchArgument("segmentation", default_value="", choices=["", "oracle", "onnx"],
+                          description="for window:=camera. oracle: exact labels of the simulated camera; onnx: the trained model. "
+                                      "Default: oracle in simulation, onnx on the real arm"),
     DeclareLaunchArgument("params_file", default_value="",
                           description="file like config/poc.yaml with the parameters to change, the others keep their values"),
     DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
@@ -65,6 +71,24 @@ def available_memory():
     """[GB] that programs can still take on this computer."""
     with open("/proc/meminfo") as f:
         return next(int(line.split()[1]) for line in f if line.startswith("MemAvailable")) / 1e6
+
+
+def arm_running():
+    """Does an arm, simulated or real, already run where this launch would start (another terminal of the same container)? Both
+    would get the same goals. Takes 3 s: nodes find each other slowly on a busy computer."""
+    context = rclpy.Context()
+    rclpy.init(context=context, signal_handler_options=SignalHandlerOptions.NO)
+    node = rclpy.create_node("wipe_launch_check", context=context)
+    try:
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end:
+            if node.count_services(f"{TRAJECTORY_ACTION}/_action/send_goal") or node.count_publishers(JOINT_STATES_TOPIC):
+                return True
+            time.sleep(0.1)
+        return False
+    finally:
+        node.destroy_node()
+        rclpy.shutdown(context=context)
 
 
 def scene_files(scene):
@@ -125,24 +149,37 @@ def check_arguments(args):
         raise RuntimeError("window:=sim is the window of the simulation. For the real arm: window:=camera or window:=manual")
     if not args["robot_ip"]:
         raise RuntimeError("arm:=real needs the address of the controller, robot_ip:=...")
+    if args["scene"] in SCENES:
+        raise RuntimeError(f"scene:={args['scene']} has the stand, frame and sill of the simulation, MoveIt would avoid the wrong things. "
+                           "Make the scene of this place with make_scene.py, then scene:=<its folder>")
+    if args["segmentation"] == "oracle":
+        raise RuntimeError("segmentation:=oracle exists only for the simulated camera")
     memory = available_memory()
     if memory < MIN_MEMORY:
         raise RuntimeError(f"only {memory:.1f} GB of memory are free, the real arm needs {MIN_MEMORY:.0f} GB: a computer that freezes "
                            "makes the arm jump. Close other programs and start again")
 
 
+def rviz_actions(context):
+    """Our own RViz instead of the one of xarm_ros2: that one ends the whole run when its window is closed or cannot open."""
+    if context.launch_configurations["rviz"] == "false":
+        return []
+    config = tool.simulated_moveit_config(context)              # RViz needs only the shape of the arm, the same for every arm:=
+    return [Node(package="rviz2", executable="rviz2", name="rviz2", output="log", arguments=["-d", os.path.join(CONFIG, "wipe.rviz")],
+                 parameters=[config.robot_description, config.robot_description_semantic])]
+
+
 def arm_actions(args, scene_xml, params_file, home_q):
-    """The arm with its controller, MoveIt and RViz."""
-    rviz = {"show_rviz": args["rviz"], "rviz_config": os.path.join(CONFIG, "wipe.rviz")}
+    """The arm with its controller and MoveIt."""
     if args["arm"] == "real":
-        return [include("real_moveit.launch.py", robot_ip=args["robot_ip"], **rviz)]
+        return [include("real_moveit.launch.py", robot_ip=args["robot_ip"], show_rviz="false")]
     if args["arm"] == "mujoco":
-        return [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, **rviz)]
+        return [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, show_rviz="false")]
     # fake hardware starts with all joints at 0, where the blade is inside the stand: bring it to home_q
     joints = [f"joint{i}" for i in range(1, 8)]
     home = {"trajectory": {"joint_names": joints, "points": [{"positions": home_q, "time_from_start": {"sec": 3}}]},
             "path_tolerance": [{"name": j, "position": 10.0} for j in joints]}         # a slow computer must not end this one
-    return [include("fake_moveit.launch.py", **rviz), tool.limit_path_error(),
+    return [include("fake_moveit.launch.py", show_rviz="false"), tool.limit_path_error(),
             # refused until the controller is active. Accepted once is enough: a later motion replaces this one
             ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep "Goal accepted"; do sleep 1; done', "go_home",
                                 TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
@@ -155,12 +192,24 @@ def window_actions(args, node, scene_xml, window_file):
         return [node("window_source", window_file=window_file)]
     if args["window"] == "manual":
         return [node("window_manual", required=True)]
-    # 16:9 = the whole view of the colour camera, what the model was trained on
-    camera = Node(package="realsense2_camera", executable="realsense2_camera_node", namespace="camera", name="camera", output="screen",
-                  parameters=[{"align_depth.enable": True, "rgb_camera.color_profile": "640x360x15",
-                               "depth_module.depth_profile": "640x360x15"}]
-                  ) if args["arm"] == "real" else node("sim_camera", scene_xml=scene_xml)
-    return [camera, node("perception"), node("window_gate")]
+    if args["arm"] == "real":
+        # 16:9 = the whole view of the colour camera, what the model was trained on
+        camera = Node(package="realsense2_camera", executable="realsense2_camera_node", namespace="camera", name="camera", output="screen",
+                      parameters=[{"align_depth.enable": True, "rgb_camera.color_profile": "1280x720x15",
+                                   "depth_module.depth_profile": "848x480x15"}])
+        segmentation = "onnx"
+    else:
+        camera = node("sim_camera", scene_xml=scene_xml)
+        segmentation = args["segmentation"] or "oracle"
+    return [camera, node("perception", segmentation=segmentation), node("window_gate")]
+
+
+def check_kind(args, manual_kind, surroundings):
+    """scene_objects takes the simulation's sizes for a kind that the scene is not made for."""
+    with open(surroundings) as f:
+        kind = "board" if "tray" in (yaml.safe_load(f) or {}) else "window"
+    if args["window"] == "manual" and manual_kind and manual_kind != kind:
+        raise RuntimeError(f"manual_kind:={manual_kind}, but scene:={args['scene']} is made for a {kind}")
 
 
 def setup(context):
@@ -169,6 +218,10 @@ def setup(context):
     real = args["arm"] == "real"
     scene_xml, window_file, surroundings = scene_files(args["scene"])
     parameters = merged_parameters(args)
+    check_kind(args, parameters["manual_kind"], surroundings)
+    if arm_running():
+        raise RuntimeError(f"an arm is already running here (somebody offers {TRAJECTORY_ACTION} or publishes {JOINT_STATES_TOPIC}): "
+                           "stop it first")
     params_file = os.path.join(launch_config.log_dir, "wipe_parameters.yaml")
     with open(params_file, "w") as f:
         yaml.safe_dump({"/**": {"ros__parameters": parameters}}, f)
@@ -191,7 +244,8 @@ def setup(context):
             node("contact_monitor", required=True, log_period=10.0),    # [s] or its log hides everything else
             node("safety_monitor", required=True),
             node("run_recorder"),
-            node("wipe_scenario", required=True, window_from="camera" if args["window"] == "camera" else "topic")]
+            node("wipe_scenario", required=True, window_from="camera" if args["window"] == "camera" else "topic"),
+            *rviz_actions(context)]
 
 
 def generate_launch_description():

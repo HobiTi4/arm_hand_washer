@@ -1,6 +1,7 @@
 """docker/run.sh: which container it would start. `docker` is a stub that writes down its arguments, nothing is started."""
 import glob
 import os
+import pty
 import subprocess
 from pathlib import Path
 
@@ -18,9 +19,13 @@ def run(tmp_path):
     stub.write_text(f'#!/usr/bin/env bash\n[ "$1" = run ] && printf "%s\\n" "$@" > {calls}\nexit 0\n')
     stub.chmod(0o755)
 
-    def run(*args, **env):
+    def run(*args, terminal=False, **env):
         base = {"PATH": f"{stub.parent}:{os.environ['PATH']}", "HOME": str(tmp_path)}
-        p = subprocess.run([str(RUN_SH), *args], env={**base, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        out = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if terminal:
+            _, tty = pty.openpty()
+            out = dict(stdin=tty, stdout=tty, stderr=tty)
+        p = subprocess.run([str(RUN_SH), *args], env={**base, **env}, text=True, **out)
         return p, calls.read_text().splitlines() if calls.exists() else []
     return run
 
@@ -56,3 +61,12 @@ def test_no_rviz_without_a_display_and_other_commands(run):
 
 def test_another_image(run):
     assert "arm-ros:mine" in run(ARM_ROS_IMAGE="arm-ros:mine")[1]
+
+
+def test_docker_stop_reaches_every_process(run):
+    """In a terminal ros2 launch does not pass SIGINT on (test_wipe_launch_run.py): docker-init has to send it to all."""
+    in_terminal, without = run(terminal=True)[1], run()[1]
+    for args in (in_terminal, without):
+        assert args[args.index("--stop-signal") + 1] == "SIGINT" and int(args[args.index("--stop-timeout") + 1]) >= 20
+    assert "TINI_KILL_PROCESS_GROUP=1" in in_terminal and "-it" in in_terminal
+    assert "TINI_KILL_PROCESS_GROUP=1" not in without           # there it would arrive twice and interrupt what nodes still write

@@ -27,7 +27,10 @@ docker image inspect -f "image $image, built {{.Created}}" "$image"
 opts=(--rm --init --stop-signal SIGINT --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size 512m
       -v "$(cd "$data" && pwd)":/data -v /etc/localtime:/etc/localtime:ro
       -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e ROS_LOG_DIR=/data/log -e LIBGL_ALWAYS_SOFTWARE=1)
-[[ -t 0 && -t 1 ]] && opts+=(-it)
+# `docker stop` as Ctrl-C: in a terminal ros2 launch relies on every process getting the signal itself, so docker-init sends it to
+# all of them; without a terminal ros2 launch passes it on. Nodes need a few seconds to finish, Docker may kill them after 1 s
+opts+=(--stop-timeout 20)
+[[ -t 0 && -t 1 ]] && opts+=(-it -e TINI_KILL_PROCESS_GROUP=1)
 if [[ -n "${DISPLAY:-}" ]]; then opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix); fi
 
 if [[ $# -gt 0 && "$1" != *:=* && "$1" != -* ]]; then
