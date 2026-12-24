@@ -6,8 +6,12 @@
 |---|---|
 | [`sim/xarm7_window_head/`](sim/xarm7_window_head/) | Модель: xArm7 з друкованим скребком (STL), URDF/MJCF, сцена з вікном у MuJoCo |
 | [`ros_ws/src/`](ros_ws/src/) | Пакети ROS 2. `window_washer_description` — меш інструмента, TCP і запуск MoveIt поверх xarm_ros2. `window_washer_msgs` — спільні повідомлення (вікно). [`window_washer`](ros_ws/src/window_washer/) — вузли й бібліотеки |
+| [`arm_move/`](arm_move/) | Рухати справжню руку: команди, кнопки, калібрування камери, пошук вікна, стопер колізій |
+| [`camera_test/`](camera_test/) | Що бачить камера; запис кадрів |
 | [`docker/`](docker/) | Образ ROS 2 Jazzy + MoveIt 2 + xarm_ros2 |
 | [`tests/`](tests/) | pytest |
+
+**Продовжуєте роботу? Почніть з [docs/HANDOVER.md](docs/HANDOVER.md):** що працює, що ми знаємо про руку і що далі.
 
 ## Запуск готової програми
 
@@ -31,6 +35,33 @@ docker exec -it wipe bash                         # другий терміна�
 | `log/`, `log/wipe_runs/` | журнали й записані прогони |
 
 Своя сцена для симуляції: `docker/run.sh python3 /app/sim/xarm7_window_head/scripts/make_scene.py /data/scene --kind board --distance 0.8 --width 0.6`, далі `docker/run.sh scene:=/data/scene`. RViz можна закрити, прогін триває. Якщо його вікно не з'являється (Linux): один раз за сесію `xhost +local:docker`; без екрана — `rviz:=false`.
+
+### Дивитися наживо і записувати
+
+У RViz праворуч від руки — панель Camera: що бачить камера, що розпізнала модель (помаранчеве — рама, блакитне — скло, зелене — дошка), контур знайденого вікна (червоний) і рядок стану. Поки рука рухається, кадр теж іде, але з написом `NOT EVALUATED`. Картинка є лише з `window:=camera`.
+
+Усе інше — у другому терміналі (`docker exec -it wipe bash`):
+
+```bash
+ros2 run rqt_image_view rqt_image_view /perception/image                 # та сама картинка в окремому вікні
+ros2 run rqt_image_view rqt_image_view /camera/camera/color/image_raw    # сама камера
+ros2 run rqt_plot rqt_plot /contact_wrench_estimate/wrench/force/z       # оцінка сили притиску, Н
+
+# прогін без картинок: ~50 КБ/с, можна вмикати під час руху. Зупинити: Ctrl-C
+ros2 bag record -s mcap -o /data/bags/run1 --topics /joint_states /xarm/joint_states /tf /tf_static /wipe/state /wipe/stop /wipe/plan_markers /window /window_raw /perception/status /contact_wrench_estimate /contact_force_true /rosout
+
+# камера, 15 секунд, ЛИШЕ поки рука стоїть
+timeout -s INT 15 ros2 bag record -s mcap -o /data/bags/camera1 --topics /camera/camera/color/image_raw /camera/camera/aligned_depth_to_color/image_raw /camera/camera/color/camera_info /joint_states /xarm/joint_states /tf_static
+
+ros2 bag info /data/bags/run1
+ros2 bag play /data/bags/run1            # лише коли програму зупинено: docker/run.sh bash
+```
+
+- **Камеру не записуйте, поки рука рухається.** Справжня камера (1280×720, 15 кадрів/с) дає ~70 МБ/с, це ~4 ГБ за хвилину. Комп'ютер може завмерти поруч із рукою.
+- Вікна rqt відкривайте **до** `/wipe/start`. На завантаженому комп'ютері їхній запуск уже зупиняв прогін: `STOPPED: no new joint states for 0.3 s`.
+- Крива сили порожня, доки силу не обнулено; сценарій робить це сам перед першою смугою. Вікно rqt_plot відкривається маленьким, розтягніть його.
+- Записи лежать у `~/arm_wipe/bags`. Назва теки щоразу нова: у наявну `ros2 bag` не пише.
+- Відтворений запис публікує ті самі топіки, що й рука (`/joint_states`, `/wipe/stop`). Ніколи не відтворюйте його поруч із рукою, що працює.
 
 ### Справжня рука
 

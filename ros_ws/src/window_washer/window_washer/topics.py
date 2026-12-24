@@ -11,6 +11,9 @@ PERCEPTION_RESET_SERVICE = "/perception/reset"          # std_srvs/Trigger: forg
 # std_msgs/String with window_msg.WINDOW_QOS (latched), in words for the operator: what is still missing for a window ("bottom edge
 # of the window not seen yet"), what is wrong with the pictures, or the window found. Pictures of a moving arm do not change it.
 PERCEPTION_STATUS_TOPIC = "/perception/status"
+# sensor_msgs/Image, rgb8, for people only: the camera picture with the classes, the surface found and the status, <= 2 Hz. Pictures
+# that were not evaluated (the arm moves) say so. Costs nothing while nobody subscribes.
+PERCEPTION_IMAGE_TOPIC = "/perception/image"
 
 # std_msgs/String, the reason; reliable + volatile, so any publisher (also `ros2 topic pub`) matches. Any node may publish it; the
 # sender repeats it (~10 Hz) while the cause lasts, until the state is STOPPED. Two parts act on it independently, so a dead

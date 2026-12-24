@@ -1,0 +1,13 @@
+# Geometry of OUR arm as its controller has it (factory calibration), in the format of xarm_ros2 xarm_description/config/kinematics:
+# pose of every joint in the one before it [m], [rad]. Recovered on 24 Dec 2026 from 224 recorded pairs of joint angles and controller
+# poses (/xarm/robot_states); fitted on 38 of them, it reproduces the other 186 within 0.02 mm and 0.01 deg.
+# The nominal model (MJCF, URDF) is up to 3.7 mm and 2 deg away from it. Another arm has other numbers:
+# xarm_description/config/kinematics/gen_kinematics_params.py reads them from the arm (a person runs it).
+kinematics:
+  joint1: {x: -0.0004453, y: 0.0008844, z: 0.2659282, roll: -0.0033988, pitch: 0.0008451, yaw: 0.0036438}
+  joint2: {x: 0.0001219, y: -0.0000811, z: -0.0010178, roll: -1.5696842, pitch: -0.0007889, yaw: -0.0043143}
+  joint3: {x: 0.0008582, y: -0.2935547, z: -0.0000692, roll: 1.5730363, pitch: 0.0031145, yaw: -0.0004306}
+  joint4: {x: 0.0529821, y: -0.0007883, z: 0.0006196, roll: 1.5814652, pitch: -0.0019407, yaw: -0.0023370}
+  joint5: {x: 0.0745377, y: -0.3427503, z: 0.0007639, roll: 1.5710353, pitch: 0.0035061, yaw: 0.0021470}
+  joint6: {x: 0.0008893, y: -0.0000319, z: 0.0002647, roll: 1.5905717, pitch: -0.0018876, yaw: -0.0038165}
+  joint7: {x: 0.0761683, y: 0.0983931, z: 0.0000447, roll: -1.6018234, pitch: 0.0003997, yaw: 0.0020613}
