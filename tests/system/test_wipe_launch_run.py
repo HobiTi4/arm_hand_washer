@@ -1,5 +1,5 @@
 """wipe.launch.py with real processes on simulated arms: everything comes up with the values of the command line, a frozen
-computer does not make the arm jump, and nothing goes on without safety_monitor. What it would start for the real arm is
+computer does not make the arm jump, and nothing goes on without one of the watchers. What it would start for the real arm is
 checked in ros_ws/src/window_washer/test/test_wipe_launch.py, without starting it."""
 import os
 import signal
@@ -25,7 +25,7 @@ def pids(executable):
 
 
 @pytest.mark.parametrize("arm", ["mujoco", "fake"])
-def test_a_run_comes_up_and_ends_when_safety_monitor_dies(ros, out_dir, arm):
+def test_a_run_comes_up_and_ends_when_a_watcher_dies(ros, out_dir, arm):
     from ament_index_python.packages import get_package_prefix
     from builtin_interfaces.msg import Duration
     from control_msgs.action import FollowJointTrajectory
@@ -35,9 +35,7 @@ def test_a_run_comes_up_and_ends_when_safety_monitor_dies(ros, out_dir, arm):
     from trajectory_msgs.msg import JointTrajectoryPoint
     from window_washer.window_msg import WINDOW_TOPIC
 
-    here = Path(get_package_prefix("window_washer")) / "lib" / "window_washer"
-    if not all((here / name).exists() for name in ("safety_monitor", "run_recorder")):
-        pytest.skip("safety_monitor or run_recorder is not merged yet")
+    has_safety = (Path(get_package_prefix("window_washer")) / "lib" / "window_washer" / "safety_monitor").exists()  # not merged yet
     home = np.array(yaml.safe_load(POC.read_text())["/**"]["ros__parameters"]["home_q"])
     node, track = ros.create_node("wipe_launch_test"), []
 
@@ -71,7 +69,7 @@ def test_a_run_comes_up_and_ends_when_safety_monitor_dies(ros, out_dir, arm):
                    stdout=log, stderr=subprocess.STDOUT)
     try:
         wait(lambda: track and np.abs(track[-1][1] - home).max() < 0.01, 90, "the arm did not come to home_q")
-        wait(lambda: node.count_publishers(STOP_TOPIC) >= 1 and node.count_publishers(WINDOW_TOPIC) == 1
+        wait(lambda: node.count_publishers(STOP_TOPIC) >= has_safety and node.count_publishers(WINDOW_TOPIC) == 1
              and client.server_is_ready() and parameters.service_is_ready(), 60, "not all nodes came up")
         answer = parameters.call_async(GetParameters.Request(names=["press_depth", "max_contact_force"]))
         wait(answer.done, 10, "no parameters from run_recorder")
@@ -90,16 +88,17 @@ def test_a_run_comes_up_and_ends_when_safety_monitor_dies(ros, out_dir, arm):
             assert track[-1][1][6] - before < 0.03, "the arm jumped"
 
         turn()
-        (monitor,) = pids("window_washer/safety_monitor")
+        watcher = "safety_monitor" if has_safety else "contact_monitor"
+        (monitor,) = pids(f"window_washer/{watcher}")
         killed = time.monotonic()
         os.kill(monitor, signal.SIGKILL)
         while launch.poll() is None and time.monotonic() - killed < 30:
             ros.spin_once(node, timeout_sec=0.02)
         ended = time.monotonic() - killed
-        assert launch.poll() is not None, "the launch goes on without safety_monitor"
+        assert launch.poll() is not None, f"the launch goes on without {watcher}"
         t, q = np.array([s for s, _ in track]), np.array([x for _, x in track])
         moving = t[1:][np.abs(np.diff(q[:, 6])) > 1e-5]
-        print(f"{arm}: last motion {moving[-1] - killed:.2f} s after the kill, launch ended after {ended:.1f} s")
+        print(f"{arm}, {watcher} killed: last motion {moving[-1] - killed:.2f} s later, launch ended after {ended:.1f} s")
         assert moving[-1] - killed < 1.0 and t[-1] - killed < 5.0
         assert not pids("window_washer/"), "processes are left"
     finally:
