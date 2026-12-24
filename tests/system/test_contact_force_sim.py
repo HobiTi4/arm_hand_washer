@@ -1,7 +1,8 @@
 """Contact force monitor in MuJoCo: press the blade on the glass, estimate the normal force from the motor torques.
 
 The estimate uses xarm7_tool.xml (the model the contact_monitor node loads), the truth is the glass contact force
-of scene_window.xml. Checked: a perfect model, a wrong tool mass in the model, torque noise, and no contact.
+of scene_window.xml. Checked: a perfect model, a wrong tool mass in the model, torque noise, no contact, and zeroing with
+the blade on the glass.
 """
 import generate
 import mujoco
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 import simlib
 from helpers import press
-from window_washer.contact_force import ArmModel, normal_force
+from window_washer.contact_force import MAX_ZEROED_FORCE, ArmModel, normal_force, torque_offset
 
 DEPTHS_MM = (0.0, 3.0, 6.0, 9.0, 12.0)                         # TCP target behind the glass surface
 TOOL_BODIES = ("tool", "blade")                                # tool + blade, the payload whose mass may be off
@@ -91,3 +92,23 @@ def test_no_contact_estimates_zero():
     assert d.ncon == 0 and f_true == 0.0
     w = ArmModel(str(simlib.TOOL_XML)).wrench(q, tau)
     assert np.abs(w[:3]).max() < 0.05
+
+
+def test_zeroing_does_not_hide_a_pressed_blade(pressed):
+    """Zeroed at home, then again next to the glass: accepted in the air, refused when the blade already presses on it."""
+    rng = np.random.default_rng(0)
+    model, home_q = ArmModel(str(simlib.TOOL_XML)), np.array([-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69])
+    bias = 0.02 * np.array(generate.TAU_LIMIT) * [1, -1, 1, -1, 1, 1, -1]
+
+    def samples(q, tau):
+        return np.tile(q, (150, 1)), tau + bias + rng.normal(0.0, NOISE_SIGMA, (150, 7))
+
+    home = torque_offset(model, *samples(home_q, model.evaluate(home_q)[0]))
+    _, _, q, tau, _ = press(-0.030)
+    assert np.allclose(torque_offset(model, *samples(q, tau), home), bias, atol=0.3)
+    refused = [f_true for _, _, _, _, f_true in pressed if f_true > MAX_ZEROED_FORCE + 2.0]
+    assert len(refused) >= 2
+    for _, _, q, tau, f_true in pressed:
+        if f_true in refused:
+            with pytest.raises(ValueError, match="touching"):
+                torque_offset(model, *samples(q, tau), home)
