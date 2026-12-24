@@ -63,7 +63,7 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
 
     poses = np.reshape(POC["view_poses"], (-1, 7))
     try:
-        drive(lambda s: poses[0], 60, until=lambda: "1 views: " in text())
+        drive(lambda s: poses[0], 60, until=lambda: status and status[-1].endswith("not seen yet"))
         assert status[-1] == "right, bottom edge of the window not seen yet", text()
         for i, (a, b) in enumerate(zip(poses[:-1], poses[1:], strict=True)):
             jump = 3.2 if i % 2 == 0 else 0.0                   # forwards and backwards

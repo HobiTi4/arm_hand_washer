@@ -17,7 +17,7 @@ from functools import partial
 import numpy as np
 
 import window_washer.cv_path  # noqa: F401  (classes)
-from classes import BOARD_FRAME, BOARD_SURFACE, HEIGHT, MEAN, WIDTH, WINDOW_FRAME, WINDOW_GLASS, preprocess  # isort: skip
+from classes import BOARD_FRAME, BOARD_SURFACE, WINDOW_FRAME, WINDOW_GLASS, preprocess  # isort: skip
 from window_washer.window import Window
 
 SURFACE = {"window": WINDOW_GLASS, "board": BOARD_SURFACE}
@@ -349,30 +349,12 @@ class SurfaceDetector:
                 raise NotFound(f"the frame is {1000 * np.median(height):.0f} mm in front of the surface: this does not look like a board")
 
 
-def quarter_turns(R):
-    """How often a picture taken with the camera orientation R (optical frame in link_base) has to be turned by 90 deg
-    counter-clockwise (np.rot90) to be as upright as possible."""
-    up = R[2]                                       # link_base z in the optical frame: x right, y down
-    if np.hypot(up[0], up[1]) < 0.1:                # looks straight up or down: nothing is upright
-        return 0
-    return int(np.rint(np.arctan2(up[0], -up[1]) / (np.pi / 2))) % 4
-
-
 def segment_upright(segment, rgb, R):
-    """Class ids (360, 640) of a 16:9 picture. segment, the same for a picture as it is, gets it turned upright by a multiple of
-    90 deg: models know windows and boards best that way. A sideways picture is padded to 16:9 and so becomes smaller."""
-    k = quarter_turns(R)
-    turned = np.ascontiguousarray(np.rot90(rgb, k))
-    if k % 2 == 0:
-        return np.rot90(segment(turned), k)         # half a turn back is half a turn
-    h, w = turned.shape[:2]
-    wide = np.empty((h, round(h * WIDTH / HEIGHT), 3), np.uint8)
-    wide[:] = np.rint(255 * MEAN)                   # 0 for the network
-    left = (wide.shape[1] - w) // 2
-    wide[:, left:left + w] = turned
-    rows = ((np.arange(WIDTH) + 0.5) * HEIGHT / WIDTH).astype(int)
-    cols = ((left + (np.arange(HEIGHT) + 0.5) * w / HEIGHT) * WIDTH / wide.shape[1]).astype(int)
-    return np.rot90(segment(wide)[rows[:, None], cols], -k)
+    """Class ids of a picture taken with the camera orientation R (optical frame in link_base). segment, the same for a picture as it
+    is, gets an upside-down picture turned by 180 deg: the models know windows and boards better that way. Sideways pictures stay as
+    they are: turned by 90 deg they only fit in at half the size, which costs more than it helps (measured)."""
+    turns = 2 if R[2, 1] > 0 else 0                 # link_base z in the picture points down
+    return np.rot90(segment(np.ascontiguousarray(np.rot90(rgb, turns))), turns)
 
 
 def load_segmentation(path):
