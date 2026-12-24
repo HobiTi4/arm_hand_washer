@@ -23,6 +23,7 @@ docker compose -f docker/compose.yaml run --rm ros  # оболонка ROS 2, р
 # у контейнері:
 cd /project/ros_ws && colcon build --symlink-install && source install/setup.bash
 ros2 launch window_washer_description fake_moveit.launch.py   # MoveIt + RViz, імітована рука з інструментом
+ros2 launch window_washer_description mujoco_moveit.launch.py # те саме, але рука в MuJoCo: справжній контакт і сили
 cd /project && python3 -m pytest && ruff check .              # тести й lint (є в образі)
 ```
 

@@ -17,3 +17,5 @@ ros_ws/install/
 ros_ws/log/
 # git worktrees of parallel agents
 .claude/worktrees/
+# datasets of cv/ (generated, or downloaded photos)
+/data/
