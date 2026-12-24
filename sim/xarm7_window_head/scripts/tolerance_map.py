@@ -20,6 +20,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, astuple, dataclass, fields
+from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")          # the processes are the parallel part
 
@@ -198,14 +199,14 @@ def sweep(path):
     """{Case: Result} of all cases; those already in the file are not run again."""
     types = [str if f.type is str else float for f in (*fields(Case), *fields(Result))]
     n, done = len(fields(Case)), {}
-    if os.path.exists(path):
-        with open(path, newline="") as f:
+    if path.exists():
+        with path.open(newline="") as f:
             for row in list(csv.reader(f))[1:]:
                 v = [t(x) for t, x in zip(types, row, strict=True)]
                 done[Case(*v[:n])] = Result(*v[n:])
     wanted = list(dict.fromkeys(cases()))
     todo = [c for c in wanted if c not in done]
-    with open(path, "a", newline="") as f, multiprocessing.Pool(PROCESSES, maxtasksperchild=1) as pool:
+    with path.open("a", newline="") as f, multiprocessing.Pool(PROCESSES, maxtasksperchild=1) as pool:
         out = csv.writer(f)
         if not done:
             out.writerow([x.name for x in (*fields(Case), *fields(Result))])
@@ -355,11 +356,13 @@ def plot(out, runs):
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else "."
-    os.makedirs(out, exist_ok=True)
-    runs = sweep(os.path.join(out, "runs.csv"))
+    if len(sys.argv) != 2:
+        sys.exit("usage: tolerance_map.py OUT_DIR")
+    out = Path(sys.argv[1]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    runs = sweep(out / "runs.csv")
     print_tables(runs)
-    plot(os.path.join(out, "tolerance_map.png"), runs)
+    plot(out / "tolerance_map.png", runs)
 
 
 if __name__ == "__main__":
