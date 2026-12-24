@@ -38,7 +38,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from window_washer_msgs.msg import Window as WindowMsg
 
 from window_washer.contact_force import JOINTS, ArmModel
-from window_washer.scene_objects import Box, load_params, stand_box, window_boxes
+from window_washer.scene_objects import Box, floor_box, load_kinds, stand_box, window_boxes
 from window_washer.scene_objects_node import collision_object
 from window_washer.safety import CLEARANCE, SafetyModel, blade_depth, check_transfer
 from window_washer.safety_monitor import read_limits
@@ -70,9 +70,10 @@ class ArmExecutor:
         self.transfer_speed = _parameter(node, "transfer_speed", 0.04)
         if not 0 < self.transfer_speed <= self._limits.max_tcp_speed:
             raise ValueError(f"transfer_speed {self.transfer_speed} must be > 0 and <= max_tcp_speed {self._limits.max_tcp_speed}")
-        # the surroundings scene_objects puts around the window: the same file as for that node
-        self._surroundings = load_params(_parameter(node, "scene_file", os.path.join(share, "config", "scene_sim.yaml")))
-        self._stand = stand_box(self._surroundings.pop("stand_size"))
+        # what the scene_objects node puts into MoveIt's scene: the same files as for that node
+        config = os.path.join(share, "config")
+        self._surroundings, self._stand_size = load_kinds(
+            config, _parameter(node, "scene_file", os.path.join(config, "scene_sim.yaml")))
         model = os.path.join(share, "mjcf", "xarm7_tool.xml")
         self._model, self._kin = ArmModel(model), SafetyModel(model)                # TCP speeds, safety checks
         self._stopped = None                               # reason of the stop; None = motions are allowed
@@ -231,16 +232,23 @@ class ArmExecutor:
             raise ArmError(f"{what}: stopped ({self._stopped})")
 
     def _check_scene(self):
-        """MoveIt's scene must hold the stand and everything around the current window, each corner within 1 mm. Otherwise
-        nothing may be planned or validated: the arm would go through what is missing."""
+        """MoveIt's scene must hold the stand, the floor and everything around the current window, each corner within 1 mm,
+        and nothing of another window. Otherwise nothing may be planned or validated: the arm would go through what is
+        missing."""
         window = self._window
         if window is None or window.frame_id != "link_base":
             raise ArmError(f"no window in link_base on {WINDOW_TOPIC}")
+        if window.kind not in self._surroundings:
+            raise ArmError(f"unknown kind of window '{window.kind}'")
         request = GetPlanningScene.Request()
         request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
         scene = _wait(self._scene.call_async(request), 5.0, "MoveIt planning scene").scene
         objects = {o.id: _corners(o) for o in scene.world.collision_objects if o.primitives}
-        for box in [self._stand, *window_boxes(window, **self._surroundings)]:
+        boxes = window_boxes(window, **self._surroundings[window.kind])
+        for name in objects:
+            if name.startswith("window_") and name not in {b.name for b in boxes}:
+                raise ArmError(f"MoveIt's scene still has {name} of another window")
+        for box in [stand_box(self._stand_size), floor_box(self._stand_size), *boxes]:
             if box.name not in objects:
                 raise ArmError(f"{box.name} is not in MoveIt's scene (is scene_objects running?)")
             off = np.linalg.norm(objects[box.name] - box.corners(), axis=1).max()
@@ -298,7 +306,9 @@ class ArmExecutor:
         return best
 
     def _slow_down(self, trajectory):
-        """In place: the same path with the time stretched wherever the TCP would be faster than transfer_speed."""
+        """In place: the same path with the time stretched wherever the TCP would be faster than transfer_speed. The
+        controller plays a cubic through positions and velocities, so the velocities shrink by the same factor. No
+        accelerations: with them it would play a quintic."""
         stretch = []
         for p in trajectory.points:
             speed = np.linalg.norm(self._model.evaluate(p.positions)[1][:3] @ p.velocities)
@@ -317,11 +327,12 @@ class ArmExecutor:
         off = np.abs(self.current_q() - trajectory.points[0].positions).max()
         if not off <= AT_POSE:
             raise ArmError(f"{what} refused: the arm is {off:.3f} rad away from its first point")
-        # further from the path than this the controller aborts instead of catching up with a jump (see stall_guard)
+        # further from the path than this the controller aborts instead of catching up with a jump (see stall_guard). It
+        # does not check the path after the last point: there the goal tolerance has to hold at once (1 ms; 0 = default)
         on_path = path_tolerance([_seconds(p.time_from_start) for p in trajectory.points],
                                  np.array([p.positions for p in trajectory.points]))
         goal = FollowJointTrajectory.Goal(             # its header.stamp stays 0: starts now, no wall clock involved
-            trajectory=trajectory, goal_time_tolerance=DurationMsg(sec=1),
+            trajectory=trajectory, goal_time_tolerance=DurationMsg(nanosec=1_000_000),
             path_tolerance=[JointTolerance(name=j, position=float(x)) for j, x in zip(JOINTS, on_path, strict=True)],
             goal_tolerance=[JointTolerance(name=j, position=GOAL_TOLERANCE) for j in JOINTS])
         accepted = self._action.send_goal_async(goal)

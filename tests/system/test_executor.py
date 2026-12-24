@@ -14,7 +14,6 @@ from helpers import start, stop
 from lanes import make_lane
 from window_washer.contact_force import ArmModel
 from window_washer.safety import check_transfer
-from window_washer.scene_objects import stand_box
 from window_washer.topics import STOP_TOPIC, format_state
 from window_washer.window import Window
 from window_washer.window_error import apply_error
@@ -166,7 +165,8 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
         gaps.append(arm._blade_gap(q))
         return check_transfer(t, q, *args)
     monkeypatch.setattr(executor, "check_transfer", noted)
-    arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    trajectory = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    assert commanded_speed(Tcp(), trajectory) <= 0.04                   # stretched ~5 times: velocities scaled as well
     print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
     assert len(gaps) >= 2 and min(gaps) > 0.01
 
@@ -248,10 +248,10 @@ def test_nothing_is_planned_in_a_wrong_scene(rig, lane, monkeypatch):
     arm, *_ = rig
     refused(arm.run_plan, WipePlan(apply_error(WINDOW, normal_offset=0.01), -0.02, (lane,), 0.1), reason="another window")
     arm.reset()
-    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.02]))
+    monkeypatch.setattr(arm, "_stand_size", [0.30, 0.30, 1.02])
     refused(arm.move_to, lane.q[0], reason="stand is 20 mm off in MoveIt's scene")
     arm.reset()
-    monkeypatch.setitem(arm._surroundings, "glass_thickness", 0.012)
-    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.0]))
+    monkeypatch.undo()
+    monkeypatch.setitem(arm._surroundings["window"], "glass_thickness", 0.012)
     monkeypatch.setattr(arm, "_scene_checked", 0.0)
     refused(arm.is_valid, lane.q[0], reason="window_glass is 6 mm off")

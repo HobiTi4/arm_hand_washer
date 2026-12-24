@@ -104,6 +104,8 @@ def test_a_good_lane_runs_and_leaves_the_arm_ready(rig):
     assert np.allclose([p.velocities for p in points], np.outer([0, 0.05, 0.05, 0.05, 0], np.ones(7)))
     # after a freeze of the computer the controller must abort, not jump: 0.3 s of motion + 0.01 rad, start "now"
     assert np.allclose([x.position for x in controller.goal.path_tolerance], 0.05 * 0.3 + 0.01)
+    assert [x.position for x in controller.goal.goal_tolerance] == [0.01] * 7
+    assert (controller.goal.goal_time_tolerance.sec, controller.goal.goal_time_tolerance.nanosec) == (0, 1_000_000)
     assert controller.trajectory.header.stamp.sec == 0
 
 

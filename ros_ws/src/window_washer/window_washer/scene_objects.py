@@ -103,3 +103,14 @@ def load_params(path):
                 sill_depth=sill["depth"], sill_thickness=sill["thickness"], sill_overhang=sill["overhang"],
                 glass_thickness=d["glass"]["thickness"], board=board, wall_lip=d.get("wall", {}).get("lip"),
                 stand_size=[float(x) for x in d["stand"]["size"]])
+
+
+def load_kinds(config_dir, scene_file):
+    """(window_boxes arguments of each kind of window, stand size): scene_sim.yaml for a window and board_scene.yaml for a
+    board from config_dir; scene_file replaces the file of its kind and gives the stand."""
+    kinds = {}
+    for path in (f"{config_dir}/scene_sim.yaml", f"{config_dir}/board_scene.yaml", scene_file):
+        params = load_params(path)
+        stand_size = params.pop("stand_size")
+        kinds["board" if params["board"] else "window"] = params
+    return kinds, stand_size
