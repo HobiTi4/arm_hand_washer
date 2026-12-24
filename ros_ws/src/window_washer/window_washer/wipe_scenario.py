@@ -416,7 +416,7 @@ class WipeScenario(Node):
         and the glass, so nothing here may let the arm move on by itself. ArmError after a stop or a reset, if the arm does not
         stand still, or if nobody knows where it is."""
         stood = self.arm.current_q()
-        distance = f"the middle of the rubber edge should be {1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}"
+        distance = f"BOTH ENDS of the rubber edge should be {1000 * self.arm.gap():.0f} mm in front of the {plan.window.kind}"
         self.set_state(MEASURE, f"{corner} corner seen from the robot, {distance}. The arm does NOT move before {START_SERVICE} is "
                                 "called. EVERYBODY TAKES THEIR HANDS AWAY before that call")
         while self.state == MEASURE:
