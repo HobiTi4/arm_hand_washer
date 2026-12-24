@@ -4,7 +4,7 @@ import pytest
 import simlib
 from window_washer.contact_force import ArmModel, external_wrench, normal_force, torque_offset
 
-HOME_Q = np.array([-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69])     # home_q of poc.yaml
+HOME_Q = np.array([-0.63, -0.72, -0.61, 1.4, 1.0, 1.56, -0.66])     # home_q of poc.yaml
 BIAS = np.array([1.6, -1.6, 1.2, -1.0, 0.8, 0.5, -0.4])               # [N*m] 2 % of the motor limits
 
 

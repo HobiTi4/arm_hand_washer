@@ -8,8 +8,12 @@
     approach_dist: 0.02           # approach / retract distance off the surface; never closer than the lane itself
     wipe_speed: 0.04              # TCP speed along the lanes [m/s]
     transfer_speed: 0.04          # largest TCP speed between lanes, to view poses and home [m/s]
-    # start and end of every run, reference of the planner: off the surface, camera towards it, > 1.4 rad from the joint limits
-    home_q: [-0.62, -0.63, -0.44, 1.36, 1.08, 1.35, -0.69]
+    max_arm_speed: 0.05           # largest speed of any part of the arm and the tool (elbow, camera) in these motions [m/s]
+    # start and end of every run, reference of the planner: off the surface, camera towards it, > 1.4 rad from the joint limits,
+    # in front of the recess that scene_objects assumes around a window (0.195 m deep) for every window 0.65 m away or more
+    home_q: [-0.63, -0.72, -0.61, 1.4, 1.0, 1.56, -0.66]
+    stop_at_corners: false        # dry run only: the arm stops in each corner of the surface until /wipe/start is called, to
+                                  # measure the distance from the rubber edge to the glass. true for the first dry run on the real arm
     # --- limits: the run does not start, or stops, when one is exceeded
     max_press_depth: 0.006        # largest press_depth accepted
     max_tcp_speed: 0.05           # [m/s] in lanes and transfers alike: the limit of the first runs on the real arm
@@ -17,6 +21,21 @@
     max_joint_speed: 0.5          # [rad/s] any joint, in lanes and transfers
     max_contact_force: 35.0       # [N] on the estimated normal force
     max_window_jump: 0.01         # largest distance [m] a corner of /window may move during a run
+    # --- perception: camera images -> /window_raw
+    segmentation: onnx            # onnx = the trained model; oracle = exact labels of the simulated camera (sim_camera)
+    # MEASURE ON SITE: how far the frame sticks out of the glass towards the robot. Measure to its flat front face, 5-20 mm from
+    # the glass: that is the face the camera uses. Not to a thin glazing bead at the glass, and not to an outer frame further away.
+    # The camera sees the frame, not the glass: 1 mm of error here is 1 mm of error in the press depth. Not used for the plane of a
+    # board.
+    frame_lip: 0.015
+    # arm poses from which the camera together sees a surface of up to 1.2 x 1.2 m, 0.6-0.9 m ahead of the arm axis, its centre
+    # 0.3-0.6 m above link_base; in this order, coming from and going back to home_q. 7 joint angles per line. The image is
+    # upright or upside down, never sideways.
+    view_poses: [-0.27, -1.06, -1.07, 1.12, 1.03, 1.38, -0.05,
+                 0.14, -1.41, -1.43, 1.11, 0.64, 1.57, 0.15,
+                 -0.27, -0.80, -1.67, 0.93, 0.86, 1.75, -0.44,
+                 0.14, -0.78, -0.24, 2.28, -0.07, 2.20, -1.77,
+                 0.27, -0.87, -0.10, 2.21, 0.02, 1.91, -1.67]
     # A frozen computer must not make the arm jump (stall_guard.py): the controller aborts a motion when the arm is further behind
     # than this much of its fastest part. Raise it only if goals abort at once in the dry run on the real arm: its own lag is
     # not measured.
