@@ -36,9 +36,11 @@ def arm(ros, out_dir, tmp_path):
         with open(shift, "r+b") as f:           # in place: the processes have mapped this file
             f.write(struct.pack("d", seconds))
 
+    # no shared memory between these processes and the test: they are frozen, and their clock differs, while they hold its locks
+    env = {**os.environ, "LD_PRELOAD": str(library), "CLOCK_SHIFT_FILE": str(shift), "FASTDDS_BUILTIN_TRANSPORTS": "UDPv4"}
     with open(out_dir / "controller_timing.log", "w") as log:
         proc = start(["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"], stdout=log,
-                     stderr=subprocess.STDOUT, env={**os.environ, "LD_PRELOAD": str(library), "CLOCK_SHIFT_FILE": str(shift)})
+                     stderr=subprocess.STDOUT, env=env)
         try:
             yield proc, set_shift
         finally:

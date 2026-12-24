@@ -181,8 +181,6 @@ sudo systemctl disable --now systemd-timesyncd    # у WSL
 wsl --shutdown                                    # у PowerShell, потім відкрити WSL знову
 ```
 
-Неперервність руху між точками (Cartesian path) тут не перевіряється — це наступний етап.
-
 ## Колізійна сцена MoveIt
 
 Вузол `scene_objects` кладе в planning scene MoveIt усе, у що рука не повинна врізатися:
