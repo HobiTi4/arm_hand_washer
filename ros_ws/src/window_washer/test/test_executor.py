@@ -223,7 +223,7 @@ def test_controller_that_ignores_the_stop(rig):
 
 def test_arm_not_at_the_start_of_the_lane(rig):
     controller, arm = rig
-    fails(arm, "0.050 rad away", SimpleNamespace(u=0.0, t=LANE.t, q=LANE.q + 0.05))
+    fails(arm, "0.050 rad away", SimpleNamespace(name="the lane", t=LANE.t, q=LANE.q + 0.05))
     assert controller.goals == 0
 
 
