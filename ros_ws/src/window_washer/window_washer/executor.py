@@ -74,6 +74,10 @@ class ArmError(RuntimeError):
     """A motion was refused or ended early; the message is the reason, written for the operator."""
 
 
+class MotionCancelled(ArmError):
+    """Another node cancelled the motion, and its reason has not come on STOP_TOPIC yet."""
+
+
 class ArmExecutor:
     def __init__(self, node):
         self.node = node
@@ -482,6 +486,7 @@ class ArmExecutor:
         if response.status == GoalStatus.STATUS_CANCELED:  # by safety_monitor; its reason may still be on the way
             time.sleep(0.2)
             self._check_not_stopped(what)
+            raise MotionCancelled(f"{what}: cancelled by another node")
         if response.result.error_code in (FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED,
                                           FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED):
             raise ArmError(f"{what}: the arm fell behind its path: the computer froze for a moment, or the arm is blocked or "

@@ -33,7 +33,7 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor
+from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor, MotionCancelled
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import PlanningError, plan_wipe
 from window_washer.run_log import format_plan
@@ -77,6 +77,7 @@ class WipeScenario(Node):
         model = os.path.join(get_package_share_directory("window_washer_description"), "mjcf", "xarm7_tool.xml")
         self.arm, self.kinematics, self.safety = ArmExecutor(self), ArmKinematics(model), SafetyModel(model)
         self.state, self.detail, self.state_since = "", "", 0.0
+        self.reason_missing = False                         # STOPPED, but why is not known yet, see halt()
         self.starting = threading.Lock()                    # held while a start is handled
         self.lock = threading.RLock()                       # of the state, the window and the plan
         self.window = self.window_stamp = self.plan = None
@@ -104,17 +105,23 @@ class WipeScenario(Node):
     def set_state(self, state, detail=""):
         """Publish a new state. ArmError if the run was stopped meanwhile: only reset leads out of STOPPED."""
         with self.lock:
-            if self.state == STOPPED and state != IDLE:
+            if self.state == STOPPED and state not in (IDLE, STOPPED):
                 raise ArmError(self.detail)
             self.state, self.detail, self.state_since = state, str(detail), time.monotonic()
             self.state_pub.publish(String(data=format_state(state, detail)))
             self.get_logger().info(f"--- {format_state(state, detail)}")
 
-    def halt(self, reason):
-        """STOPPED from any state and any thread: the arm holds its position until the operator's reset and start."""
+    def halt(self, reason, cancelled=False):
+        """STOPPED from any state and any thread: the arm holds its position until the operator's reset and start.
+        cancelled: only the controller's word that another node cancelled the motion. safety_monitor does so as soon as it hears
+        of a stop, and the message with the reason can reach this node later. It is put in front then, whenever it comes."""
         with self.lock:
             if self.state != STOPPED:
+                self.reason_missing = cancelled
                 self.set_state(STOPPED, reason)             # at once: safety_monitor repeats its alarm until it sees this
+            elif self.reason_missing and not cancelled:
+                self.reason_missing = False
+                self.set_state(STOPPED, f"{reason}; {self.detail}")
             self.arm.stop(reason)
 
     def begin(self, phase, state, detail="", unless=lambda: False):
@@ -126,7 +133,7 @@ class WipeScenario(Node):
             except Exception as e:                          # also a defect in the code must stop the arm
                 if not isinstance(e, (ArmError, PlanningError, ValueError)):
                     self.get_logger().error(traceback.format_exc())
-                self.halt(str(e) or type(e).__name__)
+                self.halt(str(e) or type(e).__name__, cancelled=isinstance(e, MotionCancelled))
         with self.lock:
             if unless():
                 raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)}), look at it and try again")
@@ -186,7 +193,7 @@ class WipeScenario(Node):
             if plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
                 self.zero_force(contact=True)
             self.begin(self.wipe, TRANSFER, BY_ITSELF, unless=changed)
-            return "the arm wipes"
+            return "the arm wipes" if plan.press_depth >= 0 else "the arm moves: dry run, off the surface"
         if self.camera:
             # TRANSFER for the way back from the surface, see ArmExecutor.back_off: safety_monitor then accepts the force it starts with
             self.begin(self.search, TRANSFER if self.arm.gap() < NEAR else SEARCHING, BY_ITSELF, unless=changed)

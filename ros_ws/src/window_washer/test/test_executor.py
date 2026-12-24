@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import rclpy
+from action_msgs.srv import CancelGoal
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -24,7 +25,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from window_washer import executor
 from window_washer.contact_force import JOINTS
-from window_washer.executor import ArmError, ArmExecutor
+from window_washer.executor import ArmError, ArmExecutor, MotionCancelled
 from window_washer.stall_guard import goal_tolerances
 from window_washer.topics import JOINT_STATES_TOPIC, TRAJECTORY_ACTION
 from window_washer.window import Window
@@ -206,6 +207,28 @@ def test_stop_that_overtakes_the_goal(rig):
     threading.Timer(0.2, arm.stop, ("operator",)).start()  # the controller has not accepted the goal yet
     assert fails(arm, "operator") < 1.5
     assert controller.cancelled == 1
+
+
+@pytest.mark.parametrize("reason", [None, "too close"])
+def test_a_motion_that_another_node_cancels(rig, reason):
+    """As safety_monitor does it. Its reason comes on STOP_TOPIC, usually before the motion is reported as cancelled."""
+    controller, arm = rig
+    controller.ends = None
+
+    def cancel():
+        while controller.running is None:
+            time.sleep(0.01)
+        arm._cancel.call_async(CancelGoal.Request())
+        while not controller.cancelled:
+            time.sleep(0.01)
+        if reason:
+            arm.stop(reason)
+    threading.Thread(target=cancel, daemon=True).start()
+    with pytest.raises(ArmError, match=reason or "the lane: cancelled by another node") as error:
+        arm.run_lane(LANE)
+    assert isinstance(error.value, MotionCancelled) == (reason is None) and controller.cancelled == 1
+    with pytest.raises(ArmError, match="refused: stopped"):
+        arm.run_lane(LANE)
 
 
 def test_controller_that_ignores_the_stop(rig):
