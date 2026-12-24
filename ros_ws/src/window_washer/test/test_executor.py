@@ -260,7 +260,7 @@ def test_second_stop_during_the_reset_counts(rig):
 def plan_rig(arm, monkeypatch):
     """run_plan without MoveIt: a window, and transfers that jump."""
     monkeypatch.setattr(arm, "_check_scene", lambda *_: None)
-    monkeypatch.setattr(arm, "move_to", lambda q: None)
+    monkeypatch.setattr(arm, "move_to", lambda q, on_state: on_state("TRANSFER"))
     arm._window = Window(np.array([0.75, 0.0, 0.45]), np.array([[0.0, 0, -1], [-1, 0, 0], [0, 1, 0]]), 0.8, 1.0)
     return arm._window
 
@@ -286,8 +286,7 @@ def test_run_plan_looks_at_the_window_before_every_lane(rig, monkeypatch):
             arm._window = replace(window, position=window.position - [0.05, 0, 0])
     with pytest.raises(ArmError, match="50 mm away"):
         arm.run_plan(plan, on_state)
-    stands = ("TRANSFER", "planning, the arm will move by itself")
-    assert states == [stands, ("LANE", 0), stands] and controller.goals == 1
+    assert states == [("TRANSFER",), ("LANE", 0), ("TRANSFER",)] and controller.goals == 1
     arm.reset()
     with pytest.raises(ArmError, match="50 mm away"):
         arm.run_plan(plan, on_state)
