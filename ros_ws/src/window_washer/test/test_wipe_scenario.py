@@ -292,7 +292,7 @@ def test_starts_that_are_refused(make):
     o.refused("safety_monitor does not run")
 
 
-@pytest.mark.parametrize("first", ["the reason", "the cancellation"])
+@pytest.mark.parametrize("first", ["the reason", "the cancellation", "the stopped motion"])
 def test_the_reason_of_a_stop_comes_first_in_the_state(make, first):
     """safety_monitor cancels the motion when it hears of a stop. This node may hear of the cancellation before the reason."""
     o = ready(make())
@@ -300,7 +300,12 @@ def test_the_reason_of_a_stop_comes_first_in_the_state(make, first):
     ok, message = o.call(START_SERVICE)
     assert ok and message == "the arm moves: dry run, off the surface"
     o.until(lambda: o.scenario.arm.motions)
-    if first == "the reason":
+    if first == "the stopped motion":                                                  # the executor heard of the stop first
+        o.scenario.halt("transfer: stopped (too close)", cancelled=True)
+        o.until(lambda: o.states[-1] == "STOPPED: transfer: stopped (too close)")
+        o.stop_pub.publish(String(data="too close"))
+        shown = "STOPPED: too close"
+    elif first == "the reason":
         o.stop_pub.publish(String(data="too close"))
         shown = "STOPPED: too close"
         o.until(lambda: o.states[-1] == shown)

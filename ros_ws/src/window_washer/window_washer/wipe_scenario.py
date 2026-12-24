@@ -113,15 +113,15 @@ class WipeScenario(Node):
 
     def halt(self, reason, cancelled=False):
         """STOPPED from any state and any thread: the arm holds its position until the operator's reset and start.
-        cancelled: only the controller's word that another node cancelled the motion. safety_monitor does so as soon as it hears
-        of a stop, and the message with the reason can reach this node later. It is put in front then, whenever it comes."""
+        cancelled: only the word of the motion, that another node cancelled it or that the executor was stopped. Both hear of a stop
+        on their own, and the message with the reason can reach this node later. It is put in front then, whenever it comes."""
         with self.lock:
             if self.state != STOPPED:
                 self.reason_missing = cancelled
                 self.set_state(STOPPED, reason)             # at once: safety_monitor repeats its alarm until it sees this
-            elif self.reason_missing and not cancelled:
+            elif self.reason_missing and not cancelled and reason != self.detail:
                 self.reason_missing = False
-                self.set_state(STOPPED, f"{reason}; {self.detail}")
+                self.set_state(STOPPED, reason if f"stopped ({reason})" in self.detail else f"{reason}; {self.detail}")
             self.arm.stop(reason)
 
     def begin(self, phase, state, detail="", unless=lambda: False):
@@ -133,7 +133,7 @@ class WipeScenario(Node):
             except Exception as e:                          # also a defect in the code must stop the arm
                 if not isinstance(e, (ArmError, PlanningError, ValueError)):
                     self.get_logger().error(traceback.format_exc())
-                self.halt(str(e) or type(e).__name__, cancelled=isinstance(e, MotionCancelled))
+                self.halt(str(e) or type(e).__name__, cancelled=isinstance(e, MotionCancelled) or ": stopped (" in str(e))
         with self.lock:
             if unless():
                 raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)}), look at it and try again")
