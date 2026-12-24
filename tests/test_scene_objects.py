@@ -1,12 +1,14 @@
 """Collision boxes of window_washer.scene_objects against the MuJoCo scenes: the generated window and board, and scenes of
 make_scene with another size, place and stand."""
 import re
+import subprocess
+import sys
 
 import mujoco
 import numpy as np
 import pytest
 import simlib
-from make_scene import make_scene
+from make_scene import __file__ as make_scene_file, make_scene
 from simlib import CONFIG
 from window_washer.scene_objects import PRESS_LIMIT, STAND_MARGIN, floor_box, load_params, stand_box, window_boxes
 from window_washer.strokes import wipe_strokes
@@ -159,6 +161,19 @@ def test_make_scene_defaults_are_the_generated_scenes(tmp_path):
         generated = simlib.SIM / "mjcf" / f"scene_{kind}.xml"
         text = [re.sub('meshdir="[^"]*"', "", open(p).read()) for p in (paths.mjcf, generated)]
         assert text[0] == text[1]
+
+
+def test_the_command_does_not_overwrite_what_was_typed_in(tmp_path):
+    def run(*args):
+        return subprocess.run([sys.executable, make_scene_file, tmp_path / "scene", "--kind", "board", *args], capture_output=True, text=True)
+    assert run("--stand-height", "0.9").returncode == 0
+    file = tmp_path / "scene" / "surroundings.yaml"
+    file.write_text(file.read_text().replace("depth: 0.0950", "depth: 0.1200"))
+    before = {p.name: p.read_text() for p in file.parent.iterdir()}
+    refused = run("--stand-height", "0.8")
+    assert refused.returncode != 0 and "--overwrite" in refused.stderr
+    assert {p.name: p.read_text() for p in file.parent.iterdir()} == before             # not one of the three files changed
+    assert run("--stand-height", "0.8", "--overwrite").returncode == 0 and "depth: 0.0950" in file.read_text()
 
 
 def test_make_scene_places_the_surface_as_asked(tmp_path):

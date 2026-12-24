@@ -73,8 +73,14 @@ def main():
                        ("offset-y", "centre to the left of the arm"), ("yaw-deg", "> 0: left edge closer to the robot"),
                        ("tilt-deg", "> 0: top edge closer to the robot"), ("stand-height", "arm base above the floor")):
         p.add_argument(f"--{name}", type=float, help=text, default=0.0 if name in ("offset-y", "yaw-deg", "tilt-deg") else None)
+    p.add_argument("--overwrite", action="store_true", help="replace the scene in out_dir, also sizes that were typed into it")
+    args = vars(p.parse_args())
+    # on site people type the measured frame, sill and stand into this file, and MoveIt keeps the arm away from them
+    typed = os.path.join(args["out_dir"], "surroundings.yaml")
+    if not args.pop("overwrite") and os.path.exists(typed):
+        p.error(f"{typed} exists, nothing was written: it may hold sizes measured on site. Take another folder, or --overwrite to lose them")
     try:
-        print("wrote", *make_scene(**vars(p.parse_args())), sep="\n  ")
+        print("wrote", *make_scene(**args), sep="\n  ")
     except ValueError as e:
         p.error(str(e))
 

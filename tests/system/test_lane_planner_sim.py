@@ -1,5 +1,6 @@
 """Plans for simulated windows in MuJoCo (no ROS), collisions checked as MoveIt does: every sample of every lane is
 collision-free, follows the surface at the asked depth and speed, keeps the joint limits and the margin to the stand."""
+import re
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
@@ -27,6 +28,7 @@ CASES = {
     "small_turned_shifted": (dict(distance=0.78, offset_y=0.10, width=0.6, height=0.7, yaw_deg=5), 0.005, 0.80, None),
     "wide_leaning_board": (dict(kind="board", distance=0.80, center_height=0.40, width=1.2, height=0.8, tilt_deg=4),
                            0.005, 0.85, None),
+    "larger_than_the_arm_reaches": (dict(distance=0.80, width=1.8, height=1.2, center_height=0.45), 0.005, 0.5, None),
 }
 
 
@@ -68,6 +70,25 @@ def test_plan_covers_the_window_and_says_what_is_left_out(case):
         assert any(f"lane {i + 1} of {n}" in note and part in note for note in plan.notes), plan.notes
     if case.cut == {}:
         assert plan.notes == ()
+
+
+def test_every_part_that_is_left_out_is_named(case):
+    """The operator decides by these notes, most of all in front of a surface that is larger than the arm reaches."""
+    plan, w, margin = case.plan, case.window, 0.02
+    said = [re.fullmatch(r"lane (\d+) of (\d+) from the left \(u = (\S+) m\): (?:the (top|bottom) (\d+) cm are left out|(not wiped)), .+", note)
+            for note in plan.notes]
+    assert all(said), plan.notes
+    whole = {float(m[3]) for m in said if m[6]}                  # lanes that are not wiped at all
+    ends = {(float(m[3]), m[4]): int(m[5]) for m in said if m[4]}
+    for lane in plan.lanes:
+        for end, missing in ("top", w.height / 2 - margin - lane.v_top), ("bottom", lane.v_bottom + w.height / 2 - margin):
+            assert ends.pop((round(lane.u, 3), end), 0) == pytest.approx(100 * missing, abs=1.0), f"{end} of the lane at {lane.u:+.3f} m"
+    assert not ends
+    u = np.sort([*(lane.u for lane in plan.lanes), *whole])     # all lanes together leave no gap over the whole width
+    assert np.diff(u).max(initial=0) <= 0.25 and u[0] - 0.125 == pytest.approx(-w.width / 2 + margin, abs=1e-3) == -(u[-1] + 0.125)
+    if w.width == 1.8:
+        assert len(whole) == 2 and len(plan.lanes) == 6 and np.abs([*whole]).min() > np.abs([lane.u for lane in plan.lanes]).max()
+        assert plan.coverage < 0.65
 
 
 def test_every_sample_is_collision_free_and_within_the_joint_limits(case):
