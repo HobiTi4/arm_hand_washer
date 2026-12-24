@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trains the window / whiteboard segmentation model on data/cv and exports it to ONNX. Runs in a pytorch container (see README.md).
 
-    python cv/train.py train  --out data/cv/models/run1 --steps 20000     # continues from <out>/last.pt after a stop
+    python cv/train.py train  --out data/cv/models/run1 --steps 10000     # continues from <out>/last.pt after a stop
     python cv/train.py export --out data/cv/models/run1 --onnx surface_seg.onnx
 
 LR-ASPP on MobileNetV3-Large from torchvision (BSD) with a slightly larger head, starting from its COCO weights. Every batch mixes the three sources.
@@ -185,20 +185,32 @@ def build():
     return model
 
 
+class Logits(torch.nn.Module):
+    """What is measured and exported: the scores without the bias of WEIGHT, which makes the frames too thick (boards 15 mm too small)."""
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+        self.register_buffer("bias", torch.tensor([math.log(WEIGHT.get(c, 1.0)) for c in range(len(NAMES))])[:, None, None])
+
+    def forward(self, image):
+        return self.model(image)["out"] - self.bias
+
+
 # ---- training
 
 def torch_predictor(model):
+    model = Logits(model).cuda().eval()
+
     @torch.inference_mode()
     def predict(rgb):
         with torch.autocast("cuda", torch.bfloat16):
-            out = model(torch.from_numpy(preprocess(rgb)).cuda())["out"]
+            out = model(torch.from_numpy(preprocess(rgb)).cuda())
         return out[0].argmax(0).byte().cpu().numpy()
     return predict
 
 
 def validate(model, data):
     """Numbers on the val pictures, each at its own fixed random roll, every second one close. "score" chooses the checkpoint."""
-    model.eval()
     rows, rng = {s: evaluate.load(data, s, "val") for s in BATCH}, np.random.default_rng(0)
     views = {s: [(rng.uniform(0, 360), rng.random() < 0.5) for _ in rows[s]] for s in ("synth", "real")}
     views["arm"] = [(180 * (n % 2), False) for n in range(len(rows["arm"]))]
@@ -269,15 +281,6 @@ def train(out, data, steps, lr, val_every, start):
 
 # ---- export
 
-class Logits(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, image):
-        return self.model(image)["out"]
-
-
 def export(out, onnx):
     """<out>/best.pt -> ONNX: input "image" 1 x 3 x 360 x 640 (classes.preprocess), output "logits" 1 x 5 x 360 x 640."""
     import onnxruntime
@@ -300,7 +303,7 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=("train", "export"))
     ap.add_argument("--out", type=Path, required=True, help="folder of the checkpoints")
     ap.add_argument("--data", type=Path, default=ROOT / "data/cv")
-    ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--steps", type=int, default=10000)
     ap.add_argument("--start", type=Path, help="checkpoint (best.pt) to start from, e.g. to go on with new photos")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--val-every", type=int, default=2000)

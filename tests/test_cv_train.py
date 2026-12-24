@@ -64,3 +64,10 @@ def test_head_sees_the_far_edges_of_a_blank_surface():
         features["high"][0, :, 11, 2] += 5              # something at the left border, 1/16 of the resolution
         changed = (head(features) - before).abs().amax(1)[0]
     assert (changed[:, 110:] > 0).any() and not (changed[:, 135:] > 0).any()        # felt 28 cells = 450 px away, no further
+
+
+def test_exported_scores_are_free_of_the_loss_weights():
+    logits = torch.zeros(1, len(classes.NAMES), 2, 2)
+    logits[:, classes.BOARD_FRAME] = 0.9 * np.log(train.WEIGHT[classes.BOARD_FRAME])        # ahead only because of its weight
+    out = train.Logits(lambda x: {"out": x})(logits)
+    assert out.shape == logits.shape and not (out.argmax(1) == classes.BOARD_FRAME).any()
