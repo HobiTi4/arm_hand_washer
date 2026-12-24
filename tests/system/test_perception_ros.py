@@ -5,6 +5,7 @@ import subprocess
 import time
 
 import numpy as np
+import pytest
 import yaml
 from conftest import ROOT
 from helpers import start, stop
@@ -15,6 +16,7 @@ POC_FILE = ROOT / "ros_ws/src/window_washer/config/poc.yaml"
 POC = yaml.safe_load(POC_FILE.read_text())["/**"]["ros__parameters"]
 
 
+@pytest.mark.timing       # a machine that stands still leaves gaps in the joint states: pictures are ignored for that reason then
 def test_window_raw_from_the_view_poses(ros, out_dir):
     from rclpy.time import Time
     from sensor_msgs.msg import JointState
