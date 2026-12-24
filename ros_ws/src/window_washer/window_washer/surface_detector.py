@@ -37,7 +37,8 @@ STRIP = 0.04                    # [m] on both sides of a coarse edge are searche
 MAX_LIP = 0.02                  # [m] a board's frame sticks out at most this much
 MIN_EDGE_SEEN = 0.5             # share of every edge that must have been seen
 MIN_INSIDE_SEEN = 0.9           # share of the surface that must have been seen (a post could hide in the rest)
-MAX_EDGE_SPREAD = 0.015         # [m] between the 10 % and 90 % quantile of one edge's position
+MAX_EDGE_SPREAD = 0.030         # [m] between the 10 % and 90 % quantile of one edge's position: a trained model scatters by +-10 mm
+MAX_EDGE_SLOPE = 0.015          # [m] by which an edge may rise or fall over its length
 MIN_VIEWS = 3                   # that show the frame or board: fewer do not reveal a wrong camera mount
 MAX_VIEW_SPREAD = 0.002         # [m] along the normal between the sides of the frame (quarters of the board) in the single views
 MIN_PART_POINTS = 200           # depth points of a side or quarter in one view, for its median height
@@ -230,11 +231,14 @@ def outline(plane, views, kind, lip):
         seen = np.isfinite(found).any(0).mean()
         if seen < MIN_EDGE_SEEN:
             raise NotFound(f"only {100 * seen:.0f} % of the {side} edge of the {kind} seen")
+        position = np.broadcast_to(along, found.shape)[np.isfinite(found)] - (lo + hi) / 2
         found = found[np.isfinite(found)]
         low, middle, high = np.quantile(found, (0.1, 0.5, 0.9))
-        if high - low > MAX_EDGE_SPREAD:
-            raise NotFound(f"the {side} edge of the {kind} is not straight, not level, or the views disagree "
-                           f"({1000 * (high - low):.0f} mm)")
+        near = np.abs(found - middle) < MAX_EDGE_SPREAD         # single wrong pixels do not turn the line
+        slope = np.polyfit(position[near], found[near], 1)[0] * (hi - lo)
+        if high - low > MAX_EDGE_SPREAD or abs(slope) > MAX_EDGE_SLOPE:
+            raise NotFound(f"the {side} edge of the {kind} is not straight, not level, or the views disagree (scatter "
+                           f"{1000 * (high - low):.0f} mm, slope {1000 * abs(slope):.0f} mm)")
         edges[side] = sign * middle
 
     u0, u1, v0, v1 = box
