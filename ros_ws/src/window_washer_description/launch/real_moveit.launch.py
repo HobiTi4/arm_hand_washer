@@ -26,5 +26,6 @@ def generate_launch_description():
                 [FindPackageShare("xarm_moveit_config"), "launch", "_robot_moveit_realmove.launch.py"])),
             launch_arguments={**tool.tool_launch_arguments(), "robot_ip": LaunchConfiguration("robot_ip")}.items(),
         ),
+        tool.limit_path_error(),
         *tool.camera_tf_nodes(),
     ])
