@@ -1,7 +1,7 @@
 name: Delete PR image
 
-# When a PR is closed or merged, delete its images pr-<number> and pr-<number>-app from ghcr.io (see ci.yml), together with
-# the per-arch images under them that no other tag uses.
+# When a PR is closed or merged, delete its images pr-<number>[-app] and pr-<number>[-app]-<architecture> from ghcr.io (see
+# ci.yml), together with the manifests under them that no other tag uses.
 on:
   pull_request:
     types: [closed]
@@ -35,7 +35,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           children() { docker buildx imagetools inspect --raw "$IMAGE:$1" | jq -r '.manifests[]?.digest'; }
 
-          for tag in "$PR" "$PR-app"; do
+          for tag in "$PR"{,-app}{,-amd64,-arm64}; do
             # one line per package version: id, digest, tags
             gh api --paginate "$VERSIONS" --jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv' > versions.tsv
             pr_id=$(awk -F'\t' -v t="$tag" '{ n = split($3, a, ","); for (i = 1; i <= n; i++) if (a[i] == t) print $1 }' versions.tsv)
@@ -50,8 +50,8 @@ jobs:
             while read -r t; do children "$t"; done < other_tags | sort -u > keep
             children "$tag" | sort -u | comm -23 - keep > drop
 
-            while read -r digest; do
-              id=$(awk -F'\t' -v d="$digest" '$2 == d { print $1 }' versions.tsv)
+            while read -r digest; do      # only untagged ones: a tag of its own means it is somebody else's or has its own turn
+              id=$(awk -F'\t' -v d="$digest" '$2 == d && $3 == "" { print $1 }' versions.tsv)
               if [ -n "$id" ]; then gh api -X DELETE "$VERSIONS/$id" && echo "deleted $digest"; fi
             done < drop
             gh api -X DELETE "$VERSIONS/$pr_id" && echo "deleted $tag"

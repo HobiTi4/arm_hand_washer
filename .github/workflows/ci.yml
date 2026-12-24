@@ -15,6 +15,9 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/hobiti4/arm-ros
+  # tags of the two images (see docker/Dockerfile); each architecture is pushed as <tag>-amd64 / <tag>-arm64 first
+  ROS_TAG: ${{ github.event_name == 'push' && 'jazzy' || format('pr-{0}', github.event.pull_request.number) }}
+  APP_TAG: ${{ github.event_name == 'push' && 'app' || format('pr-{0}-app', github.event.pull_request.number) }}
 
 jobs:
   python:
@@ -33,9 +36,9 @@ jobs:
       - run: pytest
 
   # Build and test the images natively on amd64 and arm64 (Apple Silicon): ros (ROS and tools) and on top of it app (our
-  # workspace built in). Same-repo PRs and main also push them by digest; the publish job then tags them: pr-<number> and
-  # pr-<number>-app on a PR, jazzy and app + the commit on main. The build cache lives in ghcr.io and is shared by all
-  # branches, so main reuses what the PR built.
+  # workspace built in). Same-repo PRs and main also push them, per architecture; the publish job then joins the architectures
+  # under one tag: pr-<number> and pr-<number>-app on a PR; jazzy, app and the commit on main. The build cache lives in ghcr.io
+  # and is shared by all branches, so main reuses what the PR built.
   ros:
     name: ROS 2 Jazzy image (${{ matrix.arch }})
     strategy:
@@ -83,41 +86,22 @@ jobs:
           docker run --rm -u root -v "$PWD":/project ${{ env.IMAGE }}:ci bash -c '
             colcon test --event-handlers console_direct+ && colcon test-result --verbose &&
             cd /project && python3 -m pytest -p no:cacheprovider -v -rs tests/system'
-      # same builds, all layers come from the builder's cache; only the push is new
-      - name: Push ros by digest
-        id: push-ros
+      # all layers are there already; only the push is new
+      - name: Push ros
         if: env.PUSH == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/Dockerfile
           target: ros
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          tags: ${{ env.IMAGE }}:${{ env.ROS_TAG }}-${{ matrix.arch }}
+          push: true
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
-      - name: Push app by digest
-        id: push-app
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          file: docker/Dockerfile
-          target: app
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
-      - name: Save the digests
+      - name: Push app, the image that was tested
         if: env.PUSH == 'true'
         run: |
-          mkdir -p /tmp/digests/ros /tmp/digests/app
-          touch "/tmp/digests/ros/${ROS#sha256:}" "/tmp/digests/app/${APP#sha256:}"
-        env:
-          ROS: ${{ steps.push-ros.outputs.digest }}
-          APP: ${{ steps.push-app.outputs.digest }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: env.PUSH == 'true'
-        with:
-          name: digest-${{ matrix.arch }}
-          path: /tmp/digests
-          retention-days: 1
+          docker tag "$IMAGE:ci" "$IMAGE:$APP_TAG-${{ matrix.arch }}"
+          docker push -q "$IMAGE:$APP_TAG-${{ matrix.arch }}"
 
   publish:
     name: Publish multi-arch tag
@@ -128,32 +112,20 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: /tmp/digests
-          pattern: digest-*
-          merge-multiple: true
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag the images (pr-<number>[-app] on a PR; jazzy, app and the commit on main)
-        working-directory: /tmp/digests
+      - name: Join the architectures under one tag
         run: |
-          tag() {     # <folder with one digest per architecture> <tag>...
-            local folder=$1 args=(); shift
-            for t in "$@"; do args+=(-t "$IMAGE:$t"); done
-            for d in "$folder"/*; do args+=("$IMAGE@sha256:${d##*/}"); done
-            docker buildx imagetools create "${args[@]}"
+          join() {    # <tag> [<another tag>]
+            docker buildx imagetools create "${@/#/--tag=$IMAGE:}" "$IMAGE:$1-amd64" "$IMAGE:$1-arm64"
           }
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tag ros jazzy "${GITHUB_SHA::7}"
-            tag app app "${GITHUB_SHA::7}-app"
+            join "$ROS_TAG" "${GITHUB_SHA::7}"
+            join "$APP_TAG" "${GITHUB_SHA::7}-app"
           else
-            tag ros "pr-$PR_NUMBER"
-            tag app "pr-$PR_NUMBER-app"
+            join "$ROS_TAG"
+            join "$APP_TAG"
           fi
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
