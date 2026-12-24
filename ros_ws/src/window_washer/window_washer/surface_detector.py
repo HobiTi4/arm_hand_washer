@@ -50,6 +50,7 @@ MIN_STEP = 0.008                # [m] one side of the frame may differ from the 
                                 # that, but more than MAX_VIEW_SPREAD, looks like a tilted camera and is refused
 MIN_EDGE_LENGTH = 0.15          # [m] of an edge that must have been seen for a Partial
 MAX_PANES = 4
+FACING = 0.5                    # cosine of the angle between the surface's normal and the mean direction of view
 
 
 class NotFound(Exception):
@@ -161,8 +162,9 @@ class Plane:
         return out
 
 
-def fit_plane(points, sigma, what, share=0.5):
-    """Plane through at least `share` of the points: RANSAC, then least squares weighted by the depth noise."""
+def fit_plane(points, sigma, what, share=0.5, look=None):
+    """Plane through at least `share` of the points: RANSAC, then least squares weighted by the depth noise. look: the direction the
+    cameras look on average; planes seen more from the side than FACING (the reveal of the wall) do not count."""
     if len(points) < MIN_POINTS:
         raise NotFound(f"too few depth points on the {what} ({len(points)})")
     rng = np.random.default_rng(0)
@@ -171,6 +173,11 @@ def fit_plane(points, sigma, what, share=0.5):
     length = np.linalg.norm(normals, axis=1)
     good = length > 1e-4                            # the three points must span a real triangle
     normals, a = normals[good] / length[good, None], a[good]
+    if look is not None:
+        facing = np.abs(normals @ look) > FACING
+        normals, a = normals[facing], a[facing]
+    if not len(normals):
+        raise NotFound(f"no plane through the {what} faces the camera")
     test = rng.integers(len(points), size=1500)
     limit = 0.003 + 2 * sigma
     inliers = np.abs(points[test] @ normals.T - (a * normals).sum(1)) < limit[test, None]
@@ -366,10 +373,12 @@ class SurfaceDetector:
         view_of = np.repeat(np.arange(len(points)), [len(p) for p in points])
         points, sigma = np.split(np.concatenate(points), [3], axis=1)
         # the first plane may contain frames of other things and other levels; the next ones only what surrounds the pane found
-        face = fit_plane(points, sigma[:, 0], what, share=0.2)
+        look = np.mean([v.R[:, 2] for v in self.views], axis=0)
+        look /= np.linalg.norm(look)
+        face = fit_plane(points, sigma[:, 0], what, share=0.2, look=look)
         for _ in range(2):
             pane = outline(face.shifted(-lip), self.views, kind, self.frame_lip)
-            face, steps, spread, doubt = self._plane(face, pane, points, sigma[:, 0], view_of, kind, what)
+            face, steps, spread, doubt = self._plane(face, pane, points, sigma[:, 0], view_of, kind, what, look)
         plane = face.shifted(-lip)
         pane = outline(plane, self.views, kind, self.frame_lip)
         self._check_depth(plane, kind, pane.likely)
@@ -415,7 +424,7 @@ class SurfaceDetector:
         return Partial(kind, point((left + right) / 2, (bottom + top) / 2), plane.normal.copy(), float(spread), edges, dict(pane.open), steps)
 
     @staticmethod
-    def _plane(face, pane, points, sigma, view_of, kind, what):
+    def _plane(face, pane, points, sigma, view_of, kind, what, look):
         """(plane through the frame next to the pane, or through the board; heights of the sides that stand at another level [m]; how
         far the views and sides disagree [m]; why the plane is in doubt, or "").
 
@@ -448,7 +457,7 @@ class SurfaceDetector:
 
         def fitted(skip):
             keep = part != skip
-            plane = fit_plane(points[keep], sigma[keep], what)
+            plane = fit_plane(points[keep], sigma[keep], what, look=look)
             heights = medians(plane.coordinates(points[keep])[:, 2], group[keep], smallest)
             if len({i // 8 for i in heights}) < MIN_VIEWS:
                 raise NotFound(f"only {len({i // 8 for i in heights})} views show enough of the {what}, {MIN_VIEWS} are needed to check the camera mount")
@@ -461,8 +470,10 @@ class SurfaceDetector:
             doubt = f"the views disagree by {1000 * spread:.1f} mm in the distance of the {kind}: "
         except NotFound as reason:
             plane, spread, doubt = face, np.nan, str(reason)
-        sides, tried = list(SIDES), []
-        for skip in np.unique(part) if kind == "window" and len(np.unique(part)) > 2 else ():
+        sides, tried, there = list(SIDES), [], set(np.unique(part).tolist())
+        for skip in there if kind == "window" else ():
+            if not ({0, 1} <= there - {skip} or {2, 3} <= there - {skip}) or len(there) < 3:
+                continue                                    # two opposite sides must remain, or the plane could tilt freely
             try:
                 without, rest = fitted(skip)
             except NotFound:
