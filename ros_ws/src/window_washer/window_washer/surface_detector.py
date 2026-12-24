@@ -3,14 +3,15 @@
 One picture shows only a part of the surface, so SurfaceDetector collects views from several arm poses in link_base:
 
 1. Plane: the depth points of the frame's front face next to the glass (window: clear glass has no depth; the glass lies
-   `frame_lip` behind that face) or of the board itself, RANSAC + weighted least squares over all views.
-2. Outline: the labels of all views projected onto that plane give one map of surface and frame. From the middle of the
-   surface a rectangle grows until it meets the frame on all four sides. Its up axis is gravity projected on the plane.
+   `frame_lip` behind that face) or of the board itself, RANSAC + weighted least squares over all views. One side of the frame may
+   stand at another height (an opening sash beside a fixed pane): then the other three give the plane.
+2. Pane: the labels of all views projected onto that plane give one map of surface and frame. In every pane a rectangle grows
+   until it meets the frame on all four sides; the pane seen most is taken. Its up axis is gravity projected on the plane.
 3. Edges: each edge again, exactly, where the label changes from surface to frame in the single views. Only such a change counts:
    where the picture ends, or the tool or anything else covers the surface, there is no edge. The Window ends at the inner side of
    the scatter.
 
-Every doubt ends in a reason instead of a Window: no result is better than a wrong one.
+Every doubt ends in a reason instead of a Window: no result is better than a wrong one. What was certain nevertheless is a Partial.
 """
 from dataclasses import dataclass, field
 from functools import partial
@@ -45,10 +46,46 @@ MAX_EDGE_SLOPE = 0.025          # [m] by which an edge may rise or fall over its
 MIN_VIEWS = 3                   # that show the frame or board: fewer do not reveal a wrong camera mount
 MAX_VIEW_SPREAD = 0.002         # [m] along the normal between the sides of the frame (quarters of the board) in the single views
 MIN_PART_POINTS = 200           # depth points of a side or quarter in one view, for its median height
+MIN_STEP = 0.008                # [m] one side of the frame may differ from the other three by at least this much: a real step. Less than
+                                # that, but more than MAX_VIEW_SPREAD, looks like a tilted camera and is refused
+MIN_EDGE_LENGTH = 0.15          # [m] of an edge that must have been seen for a Partial
+MAX_PANES = 4
 
 
 class NotFound(Exception):
     """Why there is no Window; the text goes to the operator."""
+
+
+@dataclass(frozen=True)
+class Edge:
+    """One edge of a pane, in link_base [m]: the middle of its seen part, unit vector along it (up or to the right), the length seen, the
+    scatter of its position (10 % to 90 %) and in how many views it was seen."""
+    position: np.ndarray
+    direction: np.ndarray
+    length: float
+    scatter: float
+    views: int
+
+
+@dataclass(frozen=True)
+class Partial:
+    """What is known of a pane that is not a Window: to look at and to choose the next view, never to touch.
+
+    position, normal: a point of its plane (the middle of what was seen of the pane; for a window the glass, frame_lip behind the
+    frame) and the normal towards the robot; spread: how far the views and sides disagree along the normal [m]; edges: the certain
+    ones, by side; open: why the other sides are not certain; steps: height of the sides that differ from the plane [m]."""
+    kind: str
+    position: np.ndarray
+    normal: np.ndarray
+    spread: float
+    edges: dict
+    open: dict
+    steps: dict
+
+    def __str__(self):
+        edges = ", ".join(f"{side} {1000 * e.scatter:.0f} mm" for side, e in self.edges.items()) or "none"
+        return (f"{self.kind} pane, partly: edges {edges} (scatter); " + "; ".join(self.open.values()) + f"; plane within "
+                f"{1000 * self.spread:.0f} mm" + "".join(f", {side} side {1000 * h:+.0f} mm" for side, h in self.steps.items()))
 
 
 @dataclass
@@ -124,8 +161,8 @@ class Plane:
         return out
 
 
-def fit_plane(points, sigma, what):
-    """Plane through most of the points: RANSAC, then least squares weighted by the depth noise."""
+def fit_plane(points, sigma, what, share=0.5):
+    """Plane through at least `share` of the points: RANSAC, then least squares weighted by the depth noise."""
     if len(points) < MIN_POINTS:
         raise NotFound(f"too few depth points on the {what} ({len(points)})")
     rng = np.random.default_rng(0)
@@ -146,27 +183,21 @@ def fit_plane(points, sigma, what):
         d = (points[use] - centre) * np.sqrt(w)[:, None]
         normal = np.linalg.eigh(d.T @ d)[1][:, 0]
         offset = normal @ centre
-    if use.mean() < 0.5:
+    if use.mean() < share:
         raise NotFound(f"the {what} is not flat: only {100 * use.mean():.0f} % of its depth points lie on one plane")
     return Plane(normal, float(offset))
 
 
-def grow(surface, frame):
-    """The rectangle [u0, u1, v0, v1) of cells around the middle of the surface up to the frame, and the sides without a frame.
+def grow(surface, frame, seed):
+    """The rectangle [u0, u1, v0, v1) of cells around the square of SEED cells at seed (v, u) up to the frame, and the sides without a
+    frame.
 
     surface, frame: bool maps (v, u). A side stops at the first line where the frame fills more than half of what was seen of it.
     """
     seen = surface | frame
     n = SEED
-    total = np.pad(surface.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-    full = total[n:, n:] - total[:-n, n:] - total[n:, :-n] + total[:-n, :-n] > 0.9 * n * n
-    if not full.any():
-        raise NotFound("too little of the surface seen")
-    vs, us = np.nonzero(full)
-    mv, mu = (np.median(k) for k in np.nonzero(surface))
-    k = int(np.argmin((vs + n / 2 - mv) ** 2 + (us + n / 2 - mu) ** 2))
-    box = [us[k], us[k] + n, vs[k], vs[k] + n]
-    middle = [us[k] + n // 2, vs[k] + n // 2]
+    box = [seed[1], seed[1] + n, seed[0], seed[0] + n]
+    middle = [seed[1] + n // 2, seed[0] + n // 2]
     missing = []
     for _ in range(20):
         old, missing = list(box), []
@@ -185,6 +216,25 @@ def grow(surface, frame):
         if box == old:
             break
     return box, missing
+
+
+def find_pane(surface, frame, votes):
+    """(box, missing) of grow for the pane that was looked at most: votes = in how many views each cell was surface."""
+    n = SEED
+    total = np.pad(surface.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    full = total[n:, n:] - total[:-n, n:] - total[n:, :-n] + total[:-n, :-n] > 0.9 * n * n
+    if not full.any():
+        raise NotFound("too little of the surface seen")
+    middle = [np.median(k) - n / 2 for k in np.nonzero(surface)]
+    panes = []
+    while full.any() and len(panes) < MAX_PANES:
+        cells = np.argwhere(full)
+        seed = cells[np.argmin(((cells - middle) ** 2).sum(1))]
+        (u0, u1, v0, v1), missing = grow(surface, frame, seed)
+        panes.append((votes[v0:v1, u0:u1].sum(), len(panes), (u0, u1, v0, v1), missing))
+        full[max(v0 - n, 0):v1, max(u0 - n, 0):u1] = False      # no other square that touches this pane
+        full[seed[0], seed[1]] = False
+    return max(panes)[2:]
 
 
 def edge_positions(plane, view, surface_id, lip, side, coarse, along):
@@ -211,47 +261,66 @@ def edge_positions(plane, view, surface_id, lip, side, coarse, along):
     return np.where(ok, seen, np.nan)
 
 
+@dataclass
+class Outline:
+    """A pane on its plane [m], in the order of SIDES: likely = the most likely edges; inner = the ones to use, on the inner side of
+    the scatter of every edge, so that the blade does not reach the frame (both: where the view ended, for a side that is not in
+    edges); missing = the sides whose edge no view has reached;
+    edges = {side: (scatter, length seen, middle of the seen part, views)}; open = {side: why it is not certain}; inside =
+    share of the pane that was seen."""
+    likely: list
+    inner: list
+    missing: list
+    edges: dict
+    open: dict
+    inside: float
+
+
 def outline(plane, views, kind, lip):
-    """(left, right, bottom, top) of the surface on the plane [m], twice: the most likely ones, and the ones to use, on the inner side
-    of the scatter of every edge, so that the blade does not reach the frame. Raises NotFound if not all of it is certain."""
+    """The Outline of the pane looked at most. Raises NotFound if there is none."""
     surface_id = SURFACE[kind]
     axis = np.arange(-HALF, HALF, CELL, np.float32) + CELL / 2
     labels = [plane.labels(view, axis[None], axis[:, None]) for view in views]
     n_surface = sum((k == surface_id).astype(np.int8) for k in labels)
     n_frame = sum(((k == WINDOW_FRAME) | (k == BOARD_FRAME)).astype(np.int8) for k in labels)
     surface, frame = (n_surface > 0) & (n_surface >= n_frame), n_frame > n_surface
-    box, missing = grow(surface, frame)
-    if missing:
-        raise NotFound(f"{', '.join(missing)} edge of the {kind} not seen yet")
+    box, missing = find_pane(surface, frame, n_surface)
     coarse = dict(zip(SIDES, axis[0] - CELL / 2 + np.array(box) * CELL, strict=True))
 
-    likely, inner = [], []
+    likely, inner, edges = [], [], {}
+    not_seen = {side: f"{side} edge of the {kind} not seen yet" for side in missing}
     for side, (a, sign) in SIDES.items():
+        likely.append(coarse[side])
+        inner.append(coarse[side])
         lo, hi = (coarse["bottom"], coarse["top"]) if a == 0 else (coarse["left"], coarse["right"])
         along = np.arange(lo + 0.02, hi - 0.02, 0.01)
         if len(along) < 5:
             raise NotFound(f"the {kind} is too small")
+        if side in missing:
+            continue
         found = np.array([edge_positions(plane, view, surface_id, lip, side, sign * coarse[side], along) for view in views])
-        seen = np.isfinite(found).any(0).mean()
-        if seen < MIN_EDGE_SEEN:
-            raise NotFound(f"only {100 * seen:.0f} % of the {side} edge of the {kind} seen")
-        position = np.broadcast_to(along, found.shape)[np.isfinite(found)] - (lo + hi) / 2
-        found = found[np.isfinite(found)]
+        known = np.isfinite(found)
+        seen = known.any(0)
+        if not seen.any():
+            not_seen[side] = f"only 0 % of the {side} edge of the {kind} seen"
+            continue
+        position = np.broadcast_to(along, found.shape)[known] - (lo + hi) / 2
+        found = found[known]
         low, middle, high = np.quantile(found, (0.1, 0.5, 0.9))
         near = np.abs(found - middle) < MAX_EDGE_SPREAD         # single wrong pixels do not turn the line
         slope = np.polyfit(position[near], found[near], 1)[0] * (hi - lo)
+        likely[-1], inner[-1] = sign * middle, sign * low
         if high - low > MAX_EDGE_SPREAD or abs(slope) > MAX_EDGE_SLOPE:
-            raise NotFound(f"the {side} edge of the {kind} is not straight, not level, or the views disagree (scatter "
-                           f"{1000 * (high - low):.0f} mm, slope {1000 * abs(slope):.0f} mm)")
-        likely.append(sign * middle)
-        inner.append(sign * low)
+            not_seen[side] = (f"the {side} edge of the {kind} is not straight, not level, or the views disagree (scatter "
+                              f"{1000 * (high - low):.0f} mm, slope {1000 * abs(slope):.0f} mm)")
+        else:
+            edges[side] = high - low, 0.01 * seen.sum(), along[seen].mean(), int((known.sum(1) >= 5).sum())
+            if seen.mean() < MIN_EDGE_SEEN:
+                not_seen[side] = f"only {100 * seen.mean():.0f} % of the {side} edge of the {kind} seen"
 
     u0, u1, v0, v1 = box
-    inside = (slice(v0 + 4, v1 - 4), slice(u0 + 4, u1 - 4))
-    seen = (surface | frame)[inside]
-    if seen.mean() < MIN_INSIDE_SEEN:
-        raise NotFound(f"only {100 * seen.mean():.0f} % of the {kind} seen")
-    return likely, inner
+    inside = (surface | frame)[v0 + 4:v1 - 4, u0 + 4:u1 - 4].mean()
+    return Outline(likely, inner, missing, edges, not_seen, inside)
 
 
 def outside(points, sides):
@@ -277,10 +346,15 @@ class SurfaceDetector:
 
     def detect(self):
         """The surface seen in all views so far as a Window in link_base, or None; and in words what was found or is missing."""
+        window, _, text = self.detect_pane()
+        return window, text
+
+    def detect_pane(self):
+        """(Window, None, text), or if anything is in doubt (None, Partial or None, the first doubt)."""
         try:
             return self._detect()
         except NotFound as reason:
-            return None, str(reason)
+            return None, None, str(reason)
 
     def _detect(self):
         pixels = {kind: sum(int((v.label == c).sum()) for v in self.views) for kind, c in SURFACE.items()}
@@ -291,55 +365,126 @@ class SurfaceDetector:
         points = [v.points[source] for v in self.views]
         view_of = np.repeat(np.arange(len(points)), [len(p) for p in points])
         points, sigma = np.split(np.concatenate(points), [3], axis=1)
-        # the first plane may still contain frames of other things; the second uses only what surrounds the outline found
-        face = fit_plane(points, sigma[:, 0], what)
-        _, _, _, use = self._surroundings(face, points, kind, lip)
-        face = fit_plane(points[use], sigma[use, 0], what)
-        sides, inner, out, use = self._surroundings(face, points, kind, lip)
-        plane, xyz = face.shifted(-lip), face.coordinates(points)
-        spread = self._view_spread(xyz[use], view_of[use], sides, kind)
-        self._check_depth(plane, kind, sides)
+        # the first plane may contain frames of other things and other levels; the next ones only what surrounds the pane found
+        face = fit_plane(points, sigma[:, 0], what, share=0.2)
+        for _ in range(2):
+            pane = outline(face.shifted(-lip), self.views, kind, self.frame_lip)
+            face, steps, spread, doubt = self._plane(face, pane, points, sigma[:, 0], view_of, kind, what)
+        plane = face.shifted(-lip)
+        pane = outline(plane, self.views, kind, self.frame_lip)
+        self._check_depth(plane, kind, pane.likely)
 
-        left, right, bottom, top = inner
+        doubts = []
+        if pane.missing:
+            doubts.append(f"{', '.join(pane.missing)} edge of the {kind} not seen yet")
+        doubts += [why for side, why in pane.open.items() if side not in pane.missing]
+        if not doubts and pane.inside < MIN_INSIDE_SEEN:
+            doubts.append(f"only {100 * pane.inside:.0f} % of the {kind} seen")
+        if doubt:
+            doubts.append(doubt)
+        if doubts:
+            return None, self._partial(plane, pane, kind, steps, spread), doubts[0]
+
+        sides, xyz = pane.likely, face.coordinates(points)
+        out = outside(xyz, sides)
+        left, right, bottom, top = pane.inner
         position = plane.origin + plane.axes @ [(left + right) / 2, (bottom + top) / 2, 0]
         window = Window(position, plane.axes, float(right - left), float(top - bottom), "link_base", kind)
         text = (f"{kind}: width {sides[1] - sides[0]:.3f} m, height {sides[3] - sides[2]:.3f} m (compare with a tape measure), of which "
                 f"{window.width:.3f} x {window.height:.3f} m are used, centre {position.round(3).tolist()}, {len(self.views)} views agree within "
                 f"{1000 * spread:.1f} mm in the distance")
+        text += "".join(f"; the {side} side of the frame stands {1000 * h:+.0f} mm against the others (+ = towards the arm)" for side, h in steps.items())
         outer = (out > 0.02) & (out < 0.04)
         if kind == "window" and outer.sum() >= MIN_PART_POINTS:
             text += f"; frame 20-40 mm from the glass: {1000 * np.median(xyz[outer, 2]):+.1f} mm against the part next to it (+ = towards the arm)"
-        return window, text
-
-    def _surroundings(self, face, points, kind, lip):
-        """The two outlines on the plane `face`, the distance of every point outwards from the likely one, and which points give the
-        plane."""
-        sides, inner = outline(face.shifted(-lip), self.views, kind, self.frame_lip)
-        out = outside(face.coordinates(points), sides)
-        return sides, inner, out, (out > STRIP_OF_FRAME[0]) & (out < STRIP_OF_FRAME[1]) if kind == "window" else out < -0.01
+        return window, None, text
 
     @staticmethod
-    def _view_spread(xyz, view_of, sides, kind):
-        """Range of the median height of every side of the frame, or quarter of the board, in every view [m]. A camera that is tilted
-        or shifted on its mount shows here; one median per view would hide it, because the errors of opposite sides cancel."""
-        left, right, bottom, top = sides
-        u, v = xyz[:, 0], xyz[:, 1]
-        part = np.argmax([left - u, u - right, bottom - v, v - top], axis=0) if kind == "window" else (
-            (u > (left + right) / 2) + 2 * (v > (bottom + top) / 2))
-        medians = {}
-        for i in np.unique(4 * view_of + part):
-            height = xyz[4 * view_of + part == i, 2]
-            if len(height) >= MIN_PART_POINTS:
-                flat = np.abs(height) < 0.01        # leaves out a handle and the inner sides of the frame, but only if ...
-                medians[i] = np.median(height[flat] if flat.mean() > 0.5 else height)       # ... most of this side is not elsewhere
-        views = len({i // 4 for i in medians})
-        if views < MIN_VIEWS:
-            raise NotFound(f"only {views} views show enough of the {'frame' if kind == 'window' else 'board'}, {MIN_VIEWS} are needed to check the camera mount")
-        spread = np.ptp(list(medians.values()))
-        if spread > MAX_VIEW_SPREAD:
-            raise NotFound(f"the views disagree by {1000 * spread:.1f} mm in the distance of the {kind}: camera mount not calibrated, wrong depth "
-                           "scale, or a frame that is not flat")
-        return spread
+    def _partial(plane, pane, kind, steps, spread):
+        def point(u, v):
+            return plane.origin + plane.axes @ [u, v, 0]
+
+        edges = {}
+        for (side, (axis, _)), at in zip(SIDES.items(), pane.likely, strict=True):
+            if side in pane.edges:
+                scatter, length, middle, views = pane.edges[side]
+                if length >= MIN_EDGE_LENGTH and views >= MIN_VIEWS:
+                    edges[side] = Edge(point(*((at, middle) if axis == 0 else (middle, at))), plane.axes[:, 1 - axis].copy(), float(length),
+                                       float(scatter), views)
+        left, right, bottom, top = pane.likely
+        return Partial(kind, point((left + right) / 2, (bottom + top) / 2), plane.normal.copy(), float(spread), edges, dict(pane.open), steps)
+
+    @staticmethod
+    def _plane(face, pane, points, sigma, view_of, kind, what):
+        """(plane through the frame next to the pane, or through the board; heights of the sides that stand at another level [m]; how
+        far the views and sides disagree [m]; why the plane is in doubt, or "").
+
+        The disagreement is the range of the median heights of every half side of the frame, or quarter of the board, in every view.
+        A camera that is tilted or shifted on its mount shows here; one median per view would hide it, because the errors of opposite
+        sides cancel. If the sides do not agree, one of them may be left out, but only for a clear step that all views see alike.
+        """
+        left, right, bottom, top = pane.likely
+        xyz = face.coordinates(points)
+        u, v, out = xyz[:, 0], xyz[:, 1], outside(xyz, pane.likely)
+        if kind == "window":
+            part = np.argmax([left - u, u - right, bottom - v, v - top], axis=0)
+            half = np.where(part < 2, v > (bottom + top) / 2, u > (left + right) / 2)
+            use = (out > STRIP_OF_FRAME[0]) & (out < STRIP_OF_FRAME[1])
+            use &= ~np.isin(part, [i for i, side in enumerate(SIDES) if side in pane.missing])
+        else:
+            part, half, use = (u > (left + right) / 2) + 2 * (v > (bottom + top) / 2), np.zeros(len(u), bool), out < -0.01
+        points, sigma, view_of, part, half = points[use], sigma[use], view_of[use], part[use], half[use]
+        group = 8 * view_of + 2 * part + half
+        smallest = MIN_PART_POINTS // 2 if kind == "window" else MIN_PART_POINTS
+
+        def medians(height, of, least):
+            result = {}
+            for i in np.unique(of):
+                h = height[of == i]
+                if len(h) >= least:
+                    flat = np.abs(h) < 0.01             # leaves out a handle and the inner sides of the frame, but only if ...
+                    result[int(i)] = float(np.median(h[flat] if flat.mean() > 0.5 else h))      # ... most of it is not elsewhere
+            return result
+
+        def fitted(skip):
+            keep = part != skip
+            plane = fit_plane(points[keep], sigma[keep], what)
+            heights = medians(plane.coordinates(points[keep])[:, 2], group[keep], smallest)
+            if len({i // 8 for i in heights}) < MIN_VIEWS:
+                raise NotFound(f"only {len({i // 8 for i in heights})} views show enough of the {what}, {MIN_VIEWS} are needed to check the camera mount")
+            return plane, np.ptp(list(heights.values()))
+
+        try:
+            plane, spread = fitted(-1)
+            if spread <= MAX_VIEW_SPREAD:
+                return plane, {}, spread, ""
+            doubt = f"the views disagree by {1000 * spread:.1f} mm in the distance of the {kind}: "
+        except NotFound as reason:
+            plane, spread, doubt = face, np.nan, str(reason)
+        sides, tried = list(SIDES), []
+        for skip in np.unique(part) if kind == "window" and len(np.unique(part)) > 2 else ():
+            try:
+                without, rest = fitted(skip)
+            except NotFound:
+                continue
+            step = medians(without.coordinates(points[part == skip])[:, 2] - np.median(without.coordinates(points[part == skip])[:, 2]),
+                           view_of[part == skip], smallest)
+            height = float(np.median(without.coordinates(points[part == skip])[:, 2]))
+            real = abs(height) >= MIN_STEP and len(step) >= 2 and np.ptp(list(step.values())) <= MAX_VIEW_SPREAD
+            tried.append((not (real and rest <= MAX_VIEW_SPREAD), rest, sides[skip], height, without))
+        if tried:
+            bad, rest, side, height, without = min(tried, key=lambda t: t[:2])
+            if not bad:
+                return without, {side: height}, rest, ""
+            if np.isnan(spread) or rest < 0.6 * spread:     # not good enough to use, but the best description of what was seen
+                plane, spread = without, rest
+        xyz = plane.coordinates(points)
+        steps = {side: float(np.median(xyz[part == i, 2])) for i, side in enumerate(sides) if kind == "window" and (part == i).sum() >= smallest}
+        if doubt.endswith(": "):
+            doubt += "camera mount not calibrated, wrong depth scale, or a frame that is not flat"
+            if steps:
+                doubt += " (" + ", ".join(f"{side} {1000 * h:+.0f} mm" for side, h in steps.items()) + ")"
+        return plane, {side: h for side, h in steps.items() if abs(h) >= 0.003}, float(spread), doubt
 
     def _check_depth(self, plane, kind, sides):
         """The segmentation may take a white board for a window or the other way round; the depth shows it."""
