@@ -33,12 +33,14 @@ CELL, HALF = 0.005, 1.6         # [m] cell and half size of the map; its middle 
 SEED = 15                       # [cells] the rectangle grows from a square of this size
 STRIP_OF_FRAME = 0.004, 0.02    # [m] from the glass: this part of the frame gives the plane of a window. Not the inner sides of the
                                 # frame (they are at 0) and not an outer frame that lies further back than the sash
-STRIP = 0.04                    # [m] on both sides of a coarse edge are searched for the exact one
+STRIP = 0.06                    # [m] on both sides of a coarse edge are searched for the exact one: twice MAX_EDGE_SPREAD, so that a
+                                # view that is off by more still counts
 MAX_LIP = 0.02                  # [m] a board's frame sticks out at most this much
 MIN_EDGE_SEEN = 0.5             # share of every edge that must have been seen
 MIN_INSIDE_SEEN = 0.9           # share of the surface that must have been seen (a post could hide in the rest)
 MAX_EDGE_SPREAD = 0.030         # [m] between the 10 % and 90 % quantile of one edge's position: a trained model scatters by +-10 mm
-MAX_EDGE_SLOPE = 0.015          # [m] by which an edge may rise or fall over its length
+MAX_EDGE_SLOPE = 0.025          # [m] by which an edge may rise or fall over its length; its ends are then half of it off, less than the
+                                # 20 mm the lanes stay away from the edges (strokes.py edge_margin)
 MIN_VIEWS = 3                   # that show the frame or board: fewer do not reveal a wrong camera mount
 MAX_VIEW_SPREAD = 0.002         # [m] along the normal between the sides of the frame (quarters of the board) in the single views
 MIN_PART_POINTS = 200           # depth points of a side or quarter in one view, for its median height
