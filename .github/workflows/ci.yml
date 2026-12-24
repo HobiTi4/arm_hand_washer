@@ -120,7 +120,8 @@ jobs:
       - name: Join the architectures under one tag
         run: |
           join() {    # <tag> [<another tag>]
-            docker buildx imagetools create "${@/#/--tag=$IMAGE:}" "$IMAGE:$1-amd64" "$IMAGE:$1-arm64"
+            local tag=$1
+            docker buildx imagetools create "${@/#/--tag=$IMAGE:}" "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
           }
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             join "$ROS_TAG" "${GITHUB_SHA::7}"

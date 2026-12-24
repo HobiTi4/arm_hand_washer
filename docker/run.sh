@@ -12,7 +12,7 @@ image="${ARM_ROS_IMAGE:-ghcr.io/hobiti4/arm-ros:app}"
 data="${ARM_WIPE_DIR:-$HOME/arm_wipe}"
 
 mkdir -p "$data/log"
-[ -e "$data/poc.yaml" ] || cat > "$data/poc.yaml" <<'EOF'
+[[ -e "$data/poc.yaml" ]] || cat > "$data/poc.yaml" <<'EOF'
 # The parameters you change; all others keep the values of the image. poc_defaults.yaml next to this file shows all of them
 # (it is a copy, written at every start: changes there have no effect). A misspelled name is refused at the start.
 /**:
@@ -24,23 +24,23 @@ docker pull -q "$image" || echo "WARNING: cannot pull $image, using the copy on 
 docker image inspect -f "image $image, built {{.Created}}" "$image"
 
 # The user of this computer: the files in ~/arm_wipe stay theirs, and their X server lets RViz in
-opts=(--rm --init --stop-signal SIGINT --user "$(id -u):$(id -g)" --shm-size 512m
+opts=(--rm --init --stop-signal SIGINT --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size 512m
       -v "$(cd "$data" && pwd)":/data -v /etc/localtime:/etc/localtime:ro
       -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e ROS_LOG_DIR=/data/log -e LIBGL_ALWAYS_SOFTWARE=1)
-[ -t 0 ] && [ -t 1 ] && opts+=(-it)
-if [ -n "${DISPLAY:-}" ]; then opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix); fi
+[[ -t 0 && -t 1 ]] && opts+=(-it)
+if [[ -n "${DISPLAY:-}" ]]; then opts+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix); fi
 
-if [ $# -gt 0 ] && [[ "$1" != *:=* && "$1" != -* ]]; then
+if [[ $# -gt 0 && "$1" != *:=* && "$1" != -* ]]; then
     exec docker run "${opts[@]}" "$image" "$@"
 fi
 
 args=(params_file:=/data/poc.yaml)
-[ -n "${DISPLAY:-}" ] || args+=(rviz:=false)
+[[ -n "${DISPLAY:-}" ]] || args+=(rviz:=false)
 cameras=0
 for d in /dev/video* /dev/media*; do            # the driver of the RealSense camera reads it through these
-    [ -c "$d" ] && { opts+=(--device "$d" --group-add "$(stat -c %g "$d")"); cameras=1; }
+    [[ -c "$d" ]] && { opts+=(--device "$d" --group-add "$(stat -c %g "$d")"); cameras=1; }
 done
-[ -d /dev/bus/usb ] && opts+=(--device /dev/bus/usb)
+[[ -d /dev/bus/usb ]] && opts+=(--device /dev/bus/usb)
 if [[ " $* " == *" arm:=real "* ]]; then
     echo "THE REAL ARM: a person stands at the emergency stop, the workspace is free." >&2
     opts+=(--network host)

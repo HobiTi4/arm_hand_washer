@@ -112,21 +112,61 @@ def include(launch_file, **arguments):
                                     launch_arguments=arguments.items())
 
 
-def setup(context):
-    args = dict(context.launch_configurations)
+def check_arguments(args):
+    """RuntimeError with the reason if this combination must not start."""
     unknown = set(args) - {a.name for a in ARGUMENTS}
     if unknown:                                                 # ros2 launch would ignore a mistyped name
         raise RuntimeError(f"unknown arguments: {', '.join(sorted(unknown))}, see --show-args")
-    arm, window, real = args["arm"], args["window"], args["arm"] == "real"
-    if real and window == "sim":
+    if args["arm"] != "real":
+        if args["robot_ip"]:
+            raise RuntimeError("robot_ip is only for arm:=real")
+        return
+    if args["window"] == "sim":
         raise RuntimeError("window:=sim is the window of the simulation. For the real arm: window:=camera or window:=manual")
-    if real != bool(args["robot_ip"]):
-        raise RuntimeError("arm:=real needs the address of the controller, robot_ip:=..." if real else
-                           "robot_ip is only for arm:=real")
+    if not args["robot_ip"]:
+        raise RuntimeError("arm:=real needs the address of the controller, robot_ip:=...")
     memory = available_memory()
-    if real and memory < MIN_MEMORY:
+    if memory < MIN_MEMORY:
         raise RuntimeError(f"only {memory:.1f} GB of memory are free, the real arm needs {MIN_MEMORY:.0f} GB: a computer that freezes "
                            "makes the arm jump. Close other programs and start again")
+
+
+def arm_actions(args, scene_xml, params_file, home_q):
+    """The arm with its controller, MoveIt and RViz."""
+    rviz = {"show_rviz": args["rviz"], "rviz_config": os.path.join(CONFIG, "wipe.rviz")}
+    if args["arm"] == "real":
+        return [include("real_moveit.launch.py", robot_ip=args["robot_ip"], **rviz)]
+    if args["arm"] == "mujoco":
+        return [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, **rviz)]
+    # fake hardware starts with all joints at 0, where the blade is inside the stand: bring it to home_q
+    joints = [f"joint{i}" for i in range(1, 8)]
+    home = {"trajectory": {"joint_names": joints, "points": [{"positions": home_q, "time_from_start": {"sec": 3}}]},
+            "path_tolerance": [{"name": j, "position": 10.0} for j in joints]}         # a slow computer must not end this one
+    return [include("fake_moveit.launch.py", **rviz), tool.limit_path_error(),
+            # refused until the controller is active
+            ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep -q SUCCEEDED; do sleep 1; done', "go_home",
+                                TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
+                                yaml.safe_dump(home, default_flow_style=True)], output="log")]
+
+
+def window_actions(args, node, scene_xml, window_file):
+    """The one source of /window. node: see setup."""
+    if args["window"] == "sim":
+        return [node("window_source", window_file=window_file)]
+    if args["window"] == "manual":
+        return [node("window_manual", required=True)]
+    # 16:9 = the whole view of the colour camera, what the model was trained on
+    camera = Node(package="realsense2_camera", executable="realsense2_camera_node", namespace="camera", name="camera", output="screen",
+                  parameters=[{"align_depth.enable": True, "rgb_camera.color_profile": "640x360x15",
+                               "depth_module.depth_profile": "640x360x15"}]
+                  ) if args["arm"] == "real" else node("sim_camera", scene_xml=scene_xml)
+    return [camera, node("perception"), node("window_gate")]
+
+
+def setup(context):
+    args = dict(context.launch_configurations)
+    check_arguments(args)
+    real = args["arm"] == "real"
     scene_xml, window_file, surroundings = scene_files(args["scene"])
     parameters = merged_parameters(args)
     params_file = os.path.join(launch_config.log_dir, "wipe_parameters.yaml")
@@ -144,39 +184,14 @@ def setup(context):
                     remappings=[(JOINT_STATES_TOPIC, DRIVER_JOINT_STATES_TOPIC)] if real else [],
                     on_exit=tool.end_launch(f"{executable} ended") if required else None)
 
-    rviz = {"show_rviz": args["rviz"], "rviz_config": os.path.join(CONFIG, "wipe.rviz")}
-    if real:
-        actions = [include("real_moveit.launch.py", robot_ip=args["robot_ip"], **rviz)]
-    elif arm == "mujoco":
-        actions = [include("mujoco_moveit.launch.py", scene_xml=scene_xml, params_file=params_file, **rviz)]
-    else:
-        # fake hardware starts with all joints at 0, where the blade is inside the stand: bring it to home_q
-        joints = [f"joint{i}" for i in range(1, 8)]
-        home = {"trajectory": {"joint_names": joints, "points": [{"positions": parameters["home_q"], "time_from_start": {"sec": 3}}]},
-                "path_tolerance": [{"name": j, "position": 10.0} for j in joints]}     # a slow computer must not end this one
-        actions = [include("fake_moveit.launch.py", **rviz), tool.limit_path_error(),
-                   ExecuteProcess(cmd=["bash", "-c", 'until ros2 action send_goal "$@" | grep -q SUCCEEDED; do sleep 1; done',
-                                       "go_home", TRAJECTORY_ACTION, "control_msgs/action/FollowJointTrajectory",
-                                       yaml.safe_dump(home, default_flow_style=True)], output="log")]     # refused until the controller is active
-
-    if window == "sim":
-        actions.append(node("window_source", window_file=window_file))
-    elif window == "manual":
-        actions.append(node("window_manual", required=True))
-    else:
-        actions += [node("perception"), node("window_gate")]
-        if real:                                                # 16:9 = the whole view of the colour camera, what the model was trained on
-            actions.append(Node(package="realsense2_camera", executable="realsense2_camera_node", namespace="camera", name="camera",
-                                output="screen", parameters=[{"align_depth.enable": True, "rgb_camera.color_profile": "640x360x15",
-                                                              "depth_module.depth_profile": "640x360x15"}]))
-        else:
-            actions.append(node("sim_camera", scene_xml=scene_xml))
-    return [LogInfo(msg=f"parameters of this run: {params_file}"), *actions,
+    return [LogInfo(msg=f"parameters of this run: {params_file}"),
+            *arm_actions(args, scene_xml, params_file, parameters["home_q"]),
+            *window_actions(args, node, scene_xml, window_file),
             node("scene_objects", scene_file=surroundings),
             node("contact_monitor", required=True, log_period=10.0),    # [s] or its log hides everything else
             node("safety_monitor", required=True),
             node("run_recorder"),
-            node("wipe_scenario", required=True, window_from="camera" if window == "camera" else "topic")]
+            node("wipe_scenario", required=True, window_from="camera" if args["window"] == "camera" else "topic")]
 
 
 def generate_launch_description():
