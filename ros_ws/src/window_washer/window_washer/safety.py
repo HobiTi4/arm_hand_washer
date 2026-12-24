@@ -266,7 +266,6 @@ def check_plan(plan, limits, kin):
     cubic through the positions with the velocities of lane_velocities): numbers and time, joint limits, jumps and speeds,
     TCP and approach speed, press depth of the whole blade, blade inside the surface, path = the lane it claims, start and
     end off the surface.
-    Lanes are counted from 0, as in the state LANE.
     """
     out = check_window(plan.window)
     if out:
@@ -275,8 +274,8 @@ def check_plan(plan, limits, kin):
         out.append(f"press depth {1000 * plan.press_depth:.1f} mm is more than {1000 * limits.max_press_depth:.1f} mm")
     if not plan.lanes:
         out.append("no lanes")
-    for i, lane in enumerate(plan.lanes):
-        out += [f"lane {i}: {p}" for p in _check_lane(lane, plan.window, plan.press_depth, limits, kin)]
+    for lane in plan.lanes:
+        out += [f"{lane.name}: {p}" for p in _check_lane(lane, plan.window, plan.press_depth, limits, kin)]
     return out
 
 

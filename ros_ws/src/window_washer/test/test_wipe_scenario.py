@@ -19,7 +19,7 @@ from window_washer_msgs.msg import Window as WindowMsg
 from window_washer import wipe_scenario
 from window_washer.contact_force import JOINTS
 from window_washer.contact_monitor import ZERO_TIME
-from window_washer.executor import ArmError, ArmExecutor
+from window_washer.executor import ArmError, ArmExecutor, MotionCancelled
 from window_washer.lane_planner import plan_wipe
 from window_washer.topics import (FORCE_ZERO_SERVICE, NEW_SEARCH_SERVICE, PERCEPTION_RESET_SERVICE, RESET_SERVICE,
                                   START_SERVICE, STATE_TOPIC, STOP_TOPIC)
@@ -40,6 +40,7 @@ class PretendArm(ArmExecutor):
     def __init__(self, node):
         super().__init__(node)
         self.q, self.motions, self.missing, self.standing_since = np.array(node.home_q), [], "", time.monotonic()
+        self.cancelled = threading.Event()                  # set: another node cancels the motion at the controller
 
     def wait_ready(self, timeout=60.0, need_window=True):
         if self.missing or (need_window and self._window is None):
@@ -61,6 +62,8 @@ class PretendArm(ArmExecutor):
         self.motions.append(what)
         for part in np.linspace(0, 1, 15):
             self._check_not_stopped(what)
+            if self.cancelled.is_set():
+                raise MotionCancelled(f"{what}: cancelled by another node")
             self.q = np.array(trajectory.points[int(part * (len(trajectory.points) - 1))].positions)
             time.sleep(0.02)
         self.standing_since = time.monotonic()
@@ -194,7 +197,7 @@ def test_a_run_from_start_to_done(make):
     assert len(lanes) == 2
     # whenever the arm stands within the run, the state says that it will move by itself
     zero, plan = "TRANSFER: zeroing the force, the arm will move by itself", "TRANSFER: planning, the arm will move by itself"
-    order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}")]
+    order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}, lane {i + 1} of 2 from the left")]
     assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", "TRANSFER: the arm will move by itself", zero,
                                                                     *order, plan, "TRANSFER", "DONE"]
     assert [m.split()[0] for m in arm.motions] == ["transfer", "lane", "transfer", "lane", "transfer"]
@@ -289,11 +292,45 @@ def test_starts_that_are_refused(make):
     o.refused("safety_monitor does not run")
 
 
+@pytest.mark.parametrize("first", ["the reason", "the cancellation", "the stopped motion"])
+def test_the_reason_of_a_stop_comes_first_in_the_state(make, first):
+    """safety_monitor cancels the motion when it hears of a stop. This node may hear of the cancellation before the reason."""
+    o = ready(make())
+    o.start("WAIT_CONFIRM")
+    ok, message = o.call(START_SERVICE)
+    assert ok and message == "the arm moves: dry run, off the surface"
+    o.until(lambda: o.scenario.arm.motions)
+    if first == "the stopped motion":                                                  # the executor heard of the stop first
+        o.scenario.halt("transfer: stopped (too close)", cancelled=True)
+        o.until(lambda: o.states[-1] == "STOPPED: transfer: stopped (too close)")
+        o.stop_pub.publish(String(data="too close"))
+        shown = "STOPPED: too close"
+    elif first == "the reason":
+        o.stop_pub.publish(String(data="too close"))
+        shown = "STOPPED: too close"
+        o.until(lambda: o.states[-1] == shown)
+        o.scenario.halt("transfer: cancelled by another node", cancelled=True)         # what the motion's thread reports then
+    else:
+        o.scenario.arm.cancelled.set()
+        o.until(lambda: o.states[-1] == "STOPPED: transfer: cancelled by another node")
+        time.sleep(0.5)                                                                # far later than the executor waits for it
+        o.stop_pub.publish(String(data="too close"))
+        shown = "STOPPED: too close; transfer: cancelled by another node"
+    o.until(lambda: o.states[-1] == shown)
+    o.until(lambda: not o.scenario.worker.is_alive())
+    o.stop_pub.publish(String(data="another reason"))                                  # the first one stays
+    time.sleep(0.3)
+    assert o.states[-1] == shown and len(o.scenario.arm.motions) == 1
+    o.refused("stopped (too close")
+    o.scenario.arm.cancelled.clear()
+    assert o.call(RESET_SERVICE)[0] and o.states[-1] == "IDLE"
+
+
 def test_refused_while_it_runs_and_after_a_stop(make):
     o = ready(make())
     o.start("WAIT_CONFIRM")
     o.start("LANE: 0")
-    o.refused("the run is going on (LANE: 0)")
+    o.refused("the run is going on (LANE: 0, lane 1 of 2 from the left)")
     ok, message = o.call(RESET_SERVICE)
     assert not ok and STOP_TOPIC in message
     o.stop_pub.publish(String(data="too much force"))

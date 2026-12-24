@@ -6,7 +6,9 @@ plus FORCE_TRUE_TOPIC, the normal force on the surface. It starts in home_q of c
 file, as every node (mujoco_moveit.launch.py passes it). Goals are accepted, rejected, cancelled and aborted as
 joint_trajectory_controller does it; after a cancel or an abort the arm holds its position.
 """
+import gc
 import os
+import sys
 import threading
 import time
 
@@ -127,8 +129,9 @@ class MujocoArm(Node):
 
     def execute(self, handle):
         goal, start = handle.request, seconds(handle.request.trajectory.header.stamp)
+        path = arrays(goal.trajectory)                          # before the lock: the physics goes on meanwhile
         with self.lock:
-            motion = self.sim.start(*arrays(goal.trajectory), elapsed=self.now() - start if start else 0.0,
+            motion = self.sim.start(*path, elapsed=self.now() - start if start else 0.0,
                                     path_tolerance=tolerances(PATH_TOLERANCE, goal.path_tolerance),
                                     goal_tolerance=tolerances(GOAL_TOLERANCE, goal.goal_tolerance),
                                     goal_time=seconds(goal.goal_time_tolerance) or GOAL_TIME)
@@ -150,8 +153,14 @@ class MujocoArm(Node):
 
 
 def main():
+    # Unpacking the points of a long lane must not hold up the physics: on a busy computer /joint_states stopped for 0.6 s then,
+    # and with it the run. Python lets a waiting thread in only every 5 ms, and the physics has to get in again after every
+    # step of 1 ms: 10 steps took up to 50 ms. And a full garbage collection stops everything for ~40 ms: leave out what is here to stay
+    sys.setswitchinterval(1e-4)
     rclpy.init()
     node = MujocoArm()
+    gc.collect()
+    gc.freeze()
     try:
         rclpy.spin(node, MultiThreadedExecutor(num_threads=4))
     except (KeyboardInterrupt, ExternalShutdownException):

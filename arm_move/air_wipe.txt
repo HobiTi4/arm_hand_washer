@@ -1,0 +1,18 @@
+# A wiping run in the air, without squeegee and window: two lanes, 35 cm down, 21 cm apart, the gripper level and straight ahead (X+).
+# The elbow stays open (J4 at least 66 deg). Every way is fixed, nothing is planned at random.
+speed 50
+joints 0 24.7 0 83.3 0 -31.4 -90   # middle of the area
+x -50           # off the glass
+z +175
+y +105          # top of the left lane
+x +50           # to the glass
+z -350          # wipe
+x -50           # off the glass
+z +350
+y -210          # top of the right lane
+x +50           # to the glass
+z -350          # wipe
+x -50           # off the glass
+z +175
+y +105          # back to the middle
+x +50

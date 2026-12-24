@@ -29,9 +29,11 @@ from window_washer_msgs.msg import Window as WindowMsg
 
 from window_washer.contact_force import JOINTS, ArmModel
 from window_washer.image_msg import from_msg
+from window_washer.image_msg import to_msg as image_to_msg
+from window_washer.live_view import draw
 from window_washer.surface_detector import SurfaceDetector, View, load_segmentation
-from window_washer.topics import (CAMERA_INFO_TOPIC, COLOR_TOPIC, DEPTH_TOPIC, JOINT_STATES_TOPIC, LABEL_TOPIC, PERCEPTION_RESET_SERVICE,
-                                  PERCEPTION_STATUS_TOPIC, WINDOW_RAW_TOPIC)
+from window_washer.topics import (CAMERA_INFO_TOPIC, COLOR_TOPIC, DEPTH_TOPIC, JOINT_STATES_TOPIC, LABEL_TOPIC, PERCEPTION_IMAGE_TOPIC,
+                                  PERCEPTION_RESET_SERVICE, PERCEPTION_STATUS_TOPIC, WINDOW_RAW_TOPIC)
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, to_msg
 
@@ -43,6 +45,9 @@ PICTURE_PERIOD = 0.15           # [s] at least between two pictures that are loo
 SAME_PICTURE = 0.3              # [s] within which colour, depth and camera info of one picture arrive
 SILENCE = 5.0                   # [s] without pictures before the log says so
 NO_PICTURE = "no picture from a standing arm yet"
+MOVES = "the arm moves"
+LIVE_PERIOD = 0.5               # [s] between two pictures on PERCEPTION_IMAGE_TOPIC
+LIVE_WAIT = 5.0                 # [s] without a new evaluation before pictures without one are shown; at once if the arm moves
 
 
 class ArmHistory:
@@ -63,7 +68,7 @@ class ArmHistory:
             return None, f"no {JOINT_STATES_TOPIC} around the picture"
         q = np.array([s[1] for s in samples])
         if np.ptp(q, axis=0).max() > STILL:
-            return None, "the arm moves"
+            return None, MOVES
         return np.median(q, axis=0), ""
 
 
@@ -101,6 +106,14 @@ class Perception(Node):
         self.last_picture = self.last_report = time.monotonic()
         self.create_service(Trigger, PERCEPTION_RESET_SERVICE, self.on_reset)
         self.create_timer(0.05, self.work, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        # The live view for people has its own thread and never holds up the work above.
+        self.live = self.create_publisher(Image, PERCEPTION_IMAGE_TOPIC, 1)
+        self.newest_color = None                    # message
+        self.evaluated = None                       # (time, colour message, its View or None, Window or None, text)
+        self.shown = None                           # colour message shown last
+        self.not_evaluated = "waiting for the other images of the camera"       # why newest_color is not
+        self.create_timer(LIVE_PERIOD, self.show, clock=Clock(clock_type=ClockType.STEADY_TIME),
+                          callback_group=MutuallyExclusiveCallbackGroup())
         self.get_logger().info(f"segmentation {segmentation}{': ' + model if self.segment else ''}; the glass is taken {1000 * frame_lip:.1f} mm "
                                "behind the front of the window frame (frame_lip): measure it on site")
 
@@ -111,6 +124,8 @@ class Perception(Node):
 
     def on_image(self, name, msg):
         now = time.monotonic()
+        if name == "color":
+            self.newest_color = msg
         self.parts[name] = now, msg
         self.parts = {n: p for n, p in self.parts.items() if now - p[0] < SAME_PICTURE}
         if len(self.parts) == len(self.topics):
@@ -140,22 +155,46 @@ class Perception(Node):
         first, last, picture = self.pictures.popleft()
         q, why = self.history.still(first - STILL_TIME, last + STILL_TIME)
         if q is None:
+            self.not_evaluated = why
+            if why == MOVES:
+                self.evaluated = None
             log.info(f"picture ignored: {why}", throttle_duration_sec=SILENCE)
             return
         try:
-            self.detector.add(self.view(**picture, q=q))
+            view = self.view(**picture, q=q)
         except (TransformException, ValueError) as e:
             text = f"picture ignored, {'the mount of the camera is unknown' if isinstance(e, TransformException) else 'it does not fit'}: {e}"
             self.status.publish(String(data=text))
+            self.evaluated = time.monotonic(), picture["color"], None, None, text
             log.warn(text, throttle_duration_sec=SILENCE)
             return
+        self.detector.add(view)
         window, text = self.detector.detect()
+        self.evaluated = time.monotonic(), picture["color"], view, window, text
         self.status.publish(String(data=text))
         if window is None:
             log.info(f"no window yet, {len(self.detector.views)} views: {text}", throttle_duration_sec=2.0)
             return
         self.pub.publish(to_msg(window, picture["color"].header.stamp))
         log.info(text, throttle_duration_sec=2.0)
+
+    def show(self):
+        """Publish the live view: the picture evaluated last, or the newest one if none was evaluated for a while."""
+        if not self.live.get_subscription_count():
+            return
+        evaluated, color, view, window = self.evaluated, self.newest_color, None, None
+        text = f"NOT EVALUATED: {self.not_evaluated}"
+        if evaluated and (evaluated[1] is not self.shown) and time.monotonic() - evaluated[0] < LIVE_WAIT:
+            _, color, view, window, text = evaluated
+        elif evaluated and time.monotonic() - evaluated[0] < LIVE_WAIT:
+            return                                  # the next evaluated picture comes soon
+        if color is None or color is self.shown:
+            return
+        self.shown = color
+        try:
+            self.live.publish(image_to_msg(draw(from_msg(color), text, view, window), "rgb8", color.header))
+        except ValueError as e:
+            self.get_logger().warn(f"no live view: {e}", throttle_duration_sec=60.0)
 
     def camera_pose(self, q, frame):
         """(R, p) of the camera's optical frame in link_base at the joint angles q."""
@@ -194,7 +233,7 @@ class Perception(Node):
 def main():
     rclpy.init()
     node = Perception()
-    executor = MultiThreadedExecutor(num_threads=3)         # store, work, transforms
+    executor = MultiThreadedExecutor(num_threads=4)         # store, work, transforms, live view
     executor.add_node(node)
     try:
         executor.spin()

@@ -168,6 +168,34 @@ def test_on_a_busy_computer_the_arm_does_not_seem_to_jump(client, out_dir):
     assert np.quantile(seen, 0.9) < 1.1 * speed                 # 0.9: the wall clock of WSL steps now and then
 
 
+def test_the_arm_goes_on_while_python_is_busy(client, out_dir):
+    """Threads that compute all the time, as one does for a moment when a long lane arrives. The physics fell behind then, until
+    safety_monitor stopped the run because it heard nothing for 0.3 s. Three threads: with one it is a matter of luck."""
+    c, busy = client, """
+import threading
+from window_washer import mujoco_arm
+
+def compute():
+    while True:
+        sum(range(1000))
+
+for _ in range(3):
+    threading.Thread(target=compute, daemon=True).start()
+mujoco_arm.main()
+"""
+    procs = logged("mujoco_arm_python.log", out_dir, [[sys.executable, "-c", busy, "--ros-args", "--params-file", str(ROS_PKG / "config" / "poc.yaml")]])
+    try:
+        assert c.wait(lambda: len(c.states) > 5, 60.0)
+        c.states.clear()
+        c.wait(lambda: False, 4.0)
+    finally:
+        for p in procs:
+            stop(p)
+    gaps = np.diff([s[0] for s in c.states])
+    print(f"{len(gaps)} joint states, gaps: median {1e3 * np.median(gaps):.0f} ms, 95 % {1e3 * np.quantile(gaps, 0.95):.0f} ms")
+    assert np.quantile(gaps, 0.95) < 0.1                        # 0.95: the computer itself may stand still for a moment
+
+
 def test_moveit_drives_the_simulated_arm(client, out_dir):
     """mujoco_moveit.launch.py: MoveIt plans a motion off the glass from the arm's home pose and executes it."""
     from moveit_msgs.action import MoveGroup

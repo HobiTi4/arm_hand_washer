@@ -9,12 +9,13 @@ them run into a joint limit or an obstacle further down the lane. Per lane:
 Then one path per lane is chosen: first the wiped height, then little joint motion, distance from the joint limits and
 short transfers between the lanes. The chosen paths are timed, solved again exactly for every sample and checked again.
 """
+from dataclasses import replace
 import math
 
 import numpy as np
 
 from window_washer.strokes import APPROACH_DIST, BLADE_LENGTH, wipe_strokes
-from window_washer.wipe_plan import LanePath, WipePlan
+from window_washer.wipe_plan import LanePath, WipePlan, lane_name
 
 JOINT_MARGIN = 0.08          # [rad] kept from every joint limit; more is preferred
 MAX_JOINT_SPEED = 0.4        # [rad/s] during a lane; the arm's limit is 2.14
@@ -28,6 +29,7 @@ MIN_LANE = 0.10              # [m] shorter stretches are not worth wiping
 SEEDS = 600                  # random joint positions per lane
 START_HEIGHTS = 5            # spread evenly over START_HEIGHTS points of the lane
 CANDIDATES = 8               # paths per lane to choose from
+WHY_NOT = "out of reach, or something is in the way"         # the search cannot tell the two apart
 
 
 class PlanningError(RuntimeError):
@@ -65,7 +67,7 @@ def plan_wipe(window, is_valid, arm, press_depth, speed, q_ref, approach_dist=AP
                     break
         else:
             break
-    paths = tuple(c.path for _, c in chosen)
+    paths = tuple(replace(c.path, number=lanes.index(lane) + 1, total=len(lanes)) for lane, c in chosen)
     return WipePlan(window, press_depth, paths, coverage(window, paths), tuple(_notes(lanes, dict(chosen))))
 
 
@@ -278,11 +280,11 @@ def _choose(lanes, q_ref):
 
 def _notes(lanes, chosen):
     for i, lane in enumerate(lanes, 1):
-        name = f"lane {i} of {len(lanes)} from the left (u = {lane.u:+.3f} m)"
+        name = f"{lane_name(i, len(lanes))} (u = {lane.u:+.3f} m)"
         if lane not in chosen:
-            yield f"{name}: not wiped, no collision-free path found"
+            yield f"{name}: not wiped, {WHY_NOT}"
             continue
         path = chosen[lane].path
         for part, missing in (("top", lane.v_top - path.v_top), ("bottom", path.v_bottom - lane.v_bottom)):
             if missing > 1e-6:
-                yield f"{name}: the {part} {100 * missing:.0f} cm are left out, no collision-free path found"
+                yield f"{name}: the {part} {100 * missing:.0f} cm are left out, {WHY_NOT}"

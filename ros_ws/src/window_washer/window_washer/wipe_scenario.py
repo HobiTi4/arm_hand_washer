@@ -33,7 +33,7 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor
+from window_washer.executor import NEAR, OFF_SURFACE, ArmError, ArmExecutor, MotionCancelled
 from window_washer.kinematics import ArmKinematics
 from window_washer.lane_planner import PlanningError, plan_wipe
 from window_washer.run_log import format_plan
@@ -77,6 +77,7 @@ class WipeScenario(Node):
         model = os.path.join(get_package_share_directory("window_washer_description"), "mjcf", "xarm7_tool.xml")
         self.arm, self.kinematics, self.safety = ArmExecutor(self), ArmKinematics(model), SafetyModel(model)
         self.state, self.detail, self.state_since = "", "", 0.0
+        self.reason_missing = False                         # STOPPED, but why is not known yet, see halt()
         self.starting = threading.Lock()                    # held while a start is handled
         self.lock = threading.RLock()                       # of the state, the window and the plan
         self.window = self.window_stamp = self.plan = None
@@ -104,17 +105,23 @@ class WipeScenario(Node):
     def set_state(self, state, detail=""):
         """Publish a new state. ArmError if the run was stopped meanwhile: only reset leads out of STOPPED."""
         with self.lock:
-            if self.state == STOPPED and state != IDLE:
+            if self.state == STOPPED and state not in (IDLE, STOPPED):
                 raise ArmError(self.detail)
             self.state, self.detail, self.state_since = state, str(detail), time.monotonic()
             self.state_pub.publish(String(data=format_state(state, detail)))
             self.get_logger().info(f"--- {format_state(state, detail)}")
 
-    def halt(self, reason):
-        """STOPPED from any state and any thread: the arm holds its position until the operator's reset and start."""
+    def halt(self, reason, cancelled=False):
+        """STOPPED from any state and any thread: the arm holds its position until the operator's reset and start.
+        cancelled: only the word of the motion, that another node cancelled it or that the executor was stopped. Both hear of a stop
+        on their own, and the message with the reason can reach this node later. It is put in front then, whenever it comes."""
         with self.lock:
             if self.state != STOPPED:
+                self.reason_missing = cancelled
                 self.set_state(STOPPED, reason)             # at once: safety_monitor repeats its alarm until it sees this
+            elif self.reason_missing and not cancelled and reason != self.detail:
+                self.reason_missing = False
+                self.set_state(STOPPED, reason if f"stopped ({reason})" in self.detail else f"{reason}; {self.detail}")
             self.arm.stop(reason)
 
     def begin(self, phase, state, detail="", unless=lambda: False):
@@ -126,7 +133,7 @@ class WipeScenario(Node):
             except Exception as e:                          # also a defect in the code must stop the arm
                 if not isinstance(e, (ArmError, PlanningError, ValueError)):
                     self.get_logger().error(traceback.format_exc())
-                self.halt(str(e) or type(e).__name__)
+                self.halt(str(e) or type(e).__name__, cancelled=isinstance(e, MotionCancelled) or ": stopped (" in str(e))
         with self.lock:
             if unless():
                 raise ArmError(f"the state changed meanwhile ({format_state(self.state, self.detail)}), look at it and try again")
@@ -186,7 +193,7 @@ class WipeScenario(Node):
             if plan.press_depth >= 0 and self.arm.gap() > OFF_SURFACE:
                 self.zero_force(contact=True)
             self.begin(self.wipe, TRANSFER, BY_ITSELF, unless=changed)
-            return "the arm wipes"
+            return "the arm wipes" if plan.press_depth >= 0 else "the arm moves: dry run, off the surface"
         if self.camera:
             # TRANSFER for the way back from the surface, see ArmExecutor.back_off: safety_monitor then accepts the force it starts with
             self.begin(self.search, TRANSFER if self.arm.gap() < NEAR else SEARCHING, BY_ITSELF, unless=changed)
@@ -396,7 +403,7 @@ class WipeScenario(Node):
             elif lane in measure:                           # at the retract pose of the lane before
                 self.stand_to_measure("BOTTOM " + measure[lane], plan)
                 lane = None
-            self.set_state(state, detail)
+            self.set_state(state, f"{detail}, {plan.lanes[detail].name}" if state == LANE else detail)
         self.arm.back_off()                                 # as in search()
         self.set_state(TRANSFER, f"zeroing the force, {BY_ITSELF}")
         force_known = self.zero_force(contact)
@@ -461,11 +468,11 @@ def plan_markers(plan):
         return m
     corners = [Point(**dict(zip("xyz", map(float, c), strict=True))) for c in w.corners()]
     add(Marker.LINE_STRIP, (0.01, 0.0, 0.0), 1.0, points=[*corners, corners[0]])
-    for i, lane in enumerate(plan.lanes):
+    for lane in plan.lanes:
         centre = w.to_frame(lane.u, (lane.v_top + lane.v_bottom) / 2)
         area = add(Marker.CUBE, (BLADE_LENGTH - 0.01, lane.v_top - lane.v_bottom, 0.002), 0.4, centre + 0.002 * w.normal)
         area.pose.orientation = Quaternion(x=x, y=y, z=z, w=a)
-        add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.08), 1.0, centre + 0.05 * w.normal, text=str(i))
+        add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.08), 1.0, centre + 0.05 * w.normal, text=str(lane.number))
     title = f"{'TOUCH' if plan.press_depth >= 0 else 'dry run'} {1000 * plan.press_depth:+.0f} mm, {100 * plan.coverage:.0f} %"
     add(Marker.TEXT_VIEW_FACING, (0.0, 0.0, 0.06), 1.0, w.to_frame(0.0, w.height / 2 + 0.12), text=title)
     return MarkerArray(markers=markers)

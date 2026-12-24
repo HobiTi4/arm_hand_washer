@@ -19,6 +19,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import textwrap
 
@@ -161,11 +162,14 @@ def analyse(info, data):
     est = smooth(t, data["force_est"], EST_WINDOW)
     source, force, threshold = best_force(data["force_true"], est)
     contact = np.nan_to_num(force) > threshold
+    # "LANE: 0, lane 2 of 8 from the left": people read the same number here as in the plan; without the text the index + 1
+    names = {int(m[1]): m for _, text in info["events"] if (m := re.match(LANE + r": (\d+), lane (\d+) of (\d+)", text))}
     lanes = []
     for k in np.unique(data["lane"][lane]):
         i = np.flatnonzero(lane & (data["lane"] == k))
         f = force[i][np.isfinite(force[i])]
-        lanes.append(dict(index=int(k), u=float(np.median(rel[i, 0])), v_top=float(rel[i[0], 1]), v_bottom=float(rel[i[-1], 1]),
+        name = names.get(int(k))
+        lanes.append(dict(index=int(k), number=int(name[2]) if name else int(k) + 1, total=int(name[3]) if name else None, u=float(np.median(rel[i, 0])), v_top=float(rel[i[0], 1]), v_bottom=float(rel[i[-1], 1]),
                           t_start=float(t[i[0]]), t_end=float(t[i[-1]]), mean_force=float(f.mean()) if len(f) else None))
     wiped = contact & in_state if source and not dry else lane
     # LOW, IN_BAND or HIGH; in a dry run any contact is too much
@@ -209,7 +213,7 @@ def draw_map(ax, n, a):
     ax.imshow(rgb, extent=(-w / 2, w / 2, -h / 2, h / 2), interpolation="nearest")
     for lane in n["lanes"]:
         ax.annotate("", (lane["u"], lane["v_bottom"]), (lane["u"], lane["v_top"]), arrowprops=dict(arrowstyle="->", color=INK, lw=1.2))
-        ax.text(lane["u"], h / 2 + 0.012, str(lane["index"]), ha="center", va="bottom", fontsize=12, color=INK)
+        ax.text(lane["u"], h / 2 + 0.012, str(lane["number"]), ha="center", va="bottom", fontsize=12, color=INK)
     if n["dry_run"]:
         labels = ["passed by the blade", None, "touched the surface" if (a["area"] == HIGH).any() else None, "not passed"]
     elif n["force_source"]:
@@ -261,7 +265,7 @@ def draw_times(axes, info, n, a):
     if "max_contact_force" in limits:
         reference(ax_f, limits["max_contact_force"], "limit")
     for lane in n["lanes"]:
-        ax_f.text((lane["t_start"] + lane["t_end"]) / 2, 5, str(lane["index"]), ha="center", va="center", fontsize=12, color=INK,
+        ax_f.text((lane["t_start"] + lane["t_end"]) / 2, 5, str(lane["number"]), ha="center", va="center", fontsize=12, color=INK,
                   bbox=dict(facecolor="0.96", edgecolor="none", pad=1.5))
     title(ax_f, "Force on the surface, N")
 
@@ -351,6 +355,7 @@ def draw_gif(path, n, a, fps=10, max_seconds=10, size=(600, 500)):
     speedup = max(1, math.ceil((t[-1] - a["begin"]) / max_seconds))
     times = np.arange(a["begin"], t[-1], speedup / fps)
     frames, trail, last = [], [], None
+    names = {lane["index"]: f"lane {lane['number']}" + (f" of {lane['total']}" if lane["total"] else "") for lane in n["lanes"]}
     font = ImageFont.load_default(18)
     renderer = viz.SceneRenderer(m, *size)
     renderer.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0          # 2-3 x faster without a GPU
@@ -372,7 +377,7 @@ def draw_gif(path, n, a, fps=10, max_seconds=10, size=(600, 500)):
         mujoco.mj_kinematics(m, d)
         mujoco.mj_camlight(m, d)
         img = Image.fromarray(renderer.render(d, view, surface + trail))
-        text = f"{t[i]:5.1f} s   x{speedup}   " + (f"lane {a['lane'][i]}" if a["lane"][i] >= 0 else "transfer")
+        text = f"{t[i]:5.1f} s   x{speedup}   " + (names.get(a["lane"][i], f"lane {a['lane'][i] + 1}") if a["lane"][i] >= 0 else "transfer")
         if np.isfinite(a["force"][i]):
             text += f"   {max(a['force'][i], 0):4.1f} N"
         draw = ImageDraw.Draw(img)
