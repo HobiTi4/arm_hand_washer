@@ -14,6 +14,7 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
@@ -84,6 +85,8 @@ class MujocoArm(Node):
         self.lock = threading.Lock()                            # of self.sim: the physics and the goals run in threads
         self.states = self.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
         self.force = self.create_publisher(Float64, FORCE_TRUE_TOPIC, 10)
+        # as joint_trajectory_controller: this message says that goals are carried out (only the joint names are filled in)
+        self.active = self.create_publisher(JointTrajectoryControllerState, TRAJECTORY_ACTION.rsplit("/", 1)[0] + "/controller_state", 10)
         self.t_done = None                                      # wall time up to which the physics has run
         # steady clock: a timer on the node's clock stalls when the wall clock steps (WSL corrects it by seconds)
         self.create_timer(PERIOD, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -109,6 +112,7 @@ class MujocoArm(Node):
             msg = JointState(name=JOINTS, position=self.sim.q.tolist(), velocity=self.sim.qd.tolist(), effort=self.sim.effort.tolist())
         msg.header.stamp = self.get_clock().now().to_msg()
         self.states.publish(msg)
+        self.active.publish(JointTrajectoryControllerState(joint_names=JOINTS))
         self.force.publish(Float64(data=force))
         if hits:
             self.get_logger().error("COLLISION: " + ", ".join(f"{a} - {b}" for a, b in hits), throttle_duration_sec=1.0)

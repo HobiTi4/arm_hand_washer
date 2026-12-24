@@ -13,13 +13,13 @@ import yaml
 from helpers import start, stop
 from lanes import make_lane
 from window_washer.contact_force import ArmModel
-from window_washer.safety import check_transfer
-from window_washer.scene_objects import stand_box
+from window_washer.safety import blade_depth, check_transfer
 from window_washer.topics import STOP_TOPIC, format_state
 from window_washer.window import Window
 from window_washer.window_error import apply_error
 from window_washer.wipe_plan import LanePath, WipePlan
 
+pytestmark = pytest.mark.timing      # 0.3 s without joint states end a motion, also when the computer of the test stands still
 POC = Path(__file__).resolve().parents[2] / "ros_ws" / "src" / "window_washer" / "config" / "poc.yaml"
 WINDOW = Window.from_yaml(simlib.WINDOW_SIM)
 # start configurations of the test lanes, found by random search (make_lane without `near`)
@@ -65,8 +65,14 @@ def lane_error(want, got):
     return np.linalg.norm(a + k[..., None] * ab - got[:, None], axis=-1).min(axis=1).max()
 
 
-def commanded_speed(tcp, trajectory, dt=0.02):
-    """Largest TCP speed [m/s] of a trajectory with positions and velocities, interpolated as the controller does
+def blade_gap(arm, qs):
+    """Smallest distance [m] of the blade in front of the glass over the poses qs."""
+    position, direction, _ = arm._kin.path(qs)
+    return -blade_depth(WINDOW, position, direction).max()
+
+
+def commanded_speed(points, trajectory, dt=0.02):
+    """Largest speed [m/s] of points(q) in a trajectory with positions and velocities, interpolated as the controller does
     (cubic). Not from the joint states: on a loaded machine the controller stalls and catches up."""
     t = np.array([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in trajectory.points])
     q, v = (np.array([getattr(p, name) for p in trajectory.points]) for name in ("positions", "velocities"))
@@ -74,9 +80,9 @@ def commanded_speed(tcp, trajectory, dt=0.02):
     i = np.clip(np.searchsorted(t, x, side="right") - 1, 0, len(t) - 2)
     h = np.diff(t)[i][:, None]
     s = (x - t[i])[:, None] / h
-    path = tcp((1 + 2 * s) * (1 - s) ** 2 * q[i] + s * (1 - s) ** 2 * h * v[i]
+    path = points((1 + 2 * s) * (1 - s) ** 2 * q[i] + s * (1 - s) ** 2 * h * v[i]
                + s**2 * (3 - 2 * s) * q[i + 1] + s**2 * (s - 1) * h * v[i + 1])
-    return np.linalg.norm(np.diff(path, axis=0), axis=1).max() / dt
+    return np.linalg.norm(np.diff(path, axis=0), axis=-1).max() / dt
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +91,7 @@ def rig(tmp_path_factory):
     the start of a lane."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("window_washer_msgs.msg")
-    from window_washer.executor import ArmExecutor
+    from window_washer import executor
 
     log = open(tmp_path_factory.mktemp("executor") / "nodes.log", "w")
     out = dict(stdout=log, stderr=subprocess.STDOUT)
@@ -93,8 +99,9 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "scene_objects"], **out),
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
-    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
-    arm, recorder = ArmExecutor(node), Recorder(node)
+    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC),
+                                                         "-p", "max_arm_speed:=0.5"])     # shorter transfers, quicker test
+    arm, recorder = executor.ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
     try:
@@ -132,6 +139,7 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
         trajectories.append(trajectory)
         t0 = time.monotonic()
         run(trajectory, what)
+        time.sleep(0.3)                                                 # for joint states that arrive late
         marks.append((t0, time.monotonic()))
     monkeypatch.setattr(arm, "_run", noted)
     arm.run_plan(WipePlan(WINDOW, -0.02, lanes, 0.1), lambda state, detail="": states.append(format_state(state, detail)))
@@ -140,7 +148,7 @@ def test_plan_runs_as_commanded(rig, lane, out_dir, monkeypatch):
     t, q = recorder.since(marks[0][0])
     parts = [q[(t >= t0) & (t <= t1 + 0.05)] for t0, t1 in marks]
     errors = [lane_error(tcp(l.q), tcp(part)) for l, part in zip(lanes, parts[1::2], strict=True)]
-    gaps = [arm._blade_gap(part) for part in parts[0::2]]
+    gaps = [blade_gap(arm, part) for part in parts[0::2]]
     speeds = [commanded_speed(tcp, trajectory) for trajectory in trajectories[0::2]]
     np.savez(out_dir / "executor_run.npz", t=t - t[0], q=q, tcp=tcp(q), marks=np.array(marks) - t[0],
              **{f"lane{i}": tcp(l.q) for i, l in enumerate(lanes)})
@@ -163,12 +171,18 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
     gaps = []
 
     def noted(t, q, *args):
-        gaps.append(arm._blade_gap(q))
+        gaps.append(blade_gap(arm, q))
         return check_transfer(t, q, *args)
     monkeypatch.setattr(executor, "check_transfer", noted)
-    arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    trajectory = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    assert commanded_speed(Tcp(), trajectory) <= 0.04                   # stretched ~5 times: velocities scaled as well
+    monkeypatch.setattr(arm, "_max_arm_speed", 0.05)                    # the value of poc.yaml, for every part of the arm
+    slow = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    parts = commanded_speed(lambda q: arm._kin.path(q)[2], slow)
+    print(f"elbow, tool and camera at most {1000 * parts:.1f} mm/s, {executor._duration(slow):.0f} s")
+    assert parts <= 0.05
     print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
-    assert len(gaps) >= 2 and min(gaps) > 0.01
+    assert len(gaps) >= executor.GOOD_PLANS and min(gaps) > 0.01    
 
 
 def reaction(recorder, t_stop):
@@ -231,12 +245,12 @@ def test_transfers_that_must_not_start(rig, lane):
     onto_glass = make_lane(arm.are_valid, WINDOW, 0.085, 0.10, 0.08, depth=0.003, approach=0.02, near=NEAR[0.085])
     arm.move_to(onto_glass.q[0])
     pressed = int(np.flatnonzero(onto_glass.wiping)[-1]) + 1
-    refused(arm.move_to, onto_glass.q[pressed - 1], reason="at its end the blade is -[34] mm")
+    refused(arm.move_to, onto_glass.q[pressed - 1], reason="at its end: the blade is [34] mm behind the surface")
     arm.reset()
     refused(arm.move_to, simlib.FOLDED_Q - [np.pi, 0, 0, 0, 0, 0, 0], reason="MoveIt rejects its end pose")
     arm.reset()
     arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[:pressed], onto_glass.q[:pressed], onto_glass.wiping[:pressed]))
-    refused(arm.move_to, lane.q[0], reason="at its start the blade is -[34] mm")
+    refused(arm.move_to, lane.q[0], reason="at its start: the blade is [34] mm behind the surface")
     assert np.abs(arm.current_q() - onto_glass.q[pressed - 1]).max() < 1e-3
     arm.reset()                                                         # leave the glass along the lane
     arm.run_lane(LanePath(0.085, 0.10, 0.08, onto_glass.t[pressed - 1:] - onto_glass.t[pressed - 1],
@@ -248,10 +262,10 @@ def test_nothing_is_planned_in_a_wrong_scene(rig, lane, monkeypatch):
     arm, *_ = rig
     refused(arm.run_plan, WipePlan(apply_error(WINDOW, normal_offset=0.01), -0.02, (lane,), 0.1), reason="another window")
     arm.reset()
-    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.02]))
+    monkeypatch.setattr(arm, "_stand_size", [0.30, 0.30, 1.02])
     refused(arm.move_to, lane.q[0], reason="stand is 20 mm off in MoveIt's scene")
     arm.reset()
-    monkeypatch.setitem(arm._surroundings, "glass_thickness", 0.012)
-    monkeypatch.setattr(arm, "_stand", stand_box([0.30, 0.30, 1.0]))
+    monkeypatch.undo()
+    monkeypatch.setitem(arm._surroundings["window"], "glass_thickness", 0.012)
     monkeypatch.setattr(arm, "_scene_checked", 0.0)
     refused(arm.is_valid, lane.q[0], reason="window_glass is 6 mm off")

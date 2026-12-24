@@ -84,6 +84,7 @@ def wait_for(condition, timeout=10.0):
         time.sleep(0.05)
 
 
+@pytest.mark.timing
 def test_a_run_from_the_search_to_the_stop(robot, recorder, tmp_path):
     robot.say("IDLE")
     robot.wait_for_recorder()
