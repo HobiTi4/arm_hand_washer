@@ -11,7 +11,7 @@
 | [`docker/`](docker/) | Образ ROS 2 Jazzy + MoveIt 2 + xarm_ros2 |
 | [`tests/`](tests/) | pytest |
 
-**Продовжуєте роботу? Почніть з [docs/HANDOVER.md](docs/HANDOVER.md):** що працює, що ми знаємо про руку і що далі.
+**Почати роботу: [docs/START.md](docs/START.md)** — усі команди по порядку. [docs/HANDOVER.md](docs/HANDOVER.md) — що працює, що ми знаємо про руку і що далі.
 
 ## Запуск готової програми
 
