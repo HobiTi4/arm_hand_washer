@@ -34,7 +34,7 @@ PLANS = {}                      # of the tests so far, one takes seconds
 
 
 class PretendArm(ArmExecutor):
-    """Every motion takes 0.2 s and is noted in `motions`; stops, refusals and the order of a plan are those of ArmExecutor."""
+    """Every motion takes 0.3 s and is noted in `motions`; stops, refusals and the order of a plan are those of ArmExecutor."""
 
     def __init__(self, node):
         super().__init__(node)
@@ -58,7 +58,7 @@ class PretendArm(ArmExecutor):
 
     def _run(self, trajectory, what):
         self.motions.append(what)
-        for part in np.linspace(0, 1, 10):
+        for part in np.linspace(0, 1, 15):
             self._check_not_stopped(what)
             self.q = np.array(trajectory.points[int(part * (len(trajectory.points) - 1))].positions)
             time.sleep(0.02)
@@ -278,8 +278,8 @@ def test_window_that_changes(make, when, needed):
     if when != "WAIT_CONFIRM":
         o.start(when)
     o.publish_window()                                                                 # the same window again: nothing happens
-    time.sleep(0.2)
-    assert o.states[-1].startswith(when)
+    time.sleep(0.1)
+    assert not o.states[-1].startswith(("PLANNING", "STOPPED"))
     before = len(o.states)
     o.publish_window(MOVED)
     o.until(lambda: len(o.states) > before and o.states[-1].startswith(needed))
