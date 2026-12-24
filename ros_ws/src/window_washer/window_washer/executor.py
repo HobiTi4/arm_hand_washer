@@ -93,8 +93,9 @@ class ArmExecutor:
 
     # --- state
 
-    def wait_ready(self, timeout=60.0):
-        """Wait for the arm, MoveIt and the window in MoveIt's scene; ArmError says what is missing after `timeout`."""
+    def wait_ready(self, timeout=60.0, need_window=True):
+        """Wait for the arm, MoveIt and the window in MoveIt's scene; ArmError says what is missing after `timeout`.
+        need_window=False, here and in are_valid: no window is known yet, the stand is enough."""
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -104,7 +105,7 @@ class ArmExecutor:
                     if not ready:
                         raise ArmError(f"{name} is not running")
                 self.current_q()
-                self._check_scene()
+                self._check_scene(need_window)
                 return
             except ArmError as e:
                 if time.monotonic() > deadline:
@@ -125,10 +126,10 @@ class ArmExecutor:
         the scene does not hold the current window (checked at most once a second)."""
         return self.are_valid([q])[0]
 
-    def are_valid(self, qs):
+    def are_valid(self, qs, need_window=True):
         """is_valid for many poses (n, 7), a few requests at a time: faster than one by one."""
         if time.monotonic() - self._scene_checked > 1.0:
-            self._check_scene()
+            self._check_scene(need_window)
         valid = []
         for i in range(0, len(qs), 8):                     # a ROS service queues 10 requests and drops the rest
             futures = [self._validity.call_async(GetStateValidity.Request(robot_state=_robot_state(q), group_name=GROUP))
@@ -155,18 +156,23 @@ class ArmExecutor:
                 self._run(self._plan_transfer(now, q), "transfer")
 
     def run_lane(self, lane):
-        """Run a wipe_plan.LanePath as it is: the same points at the same times. The arm must stand at lane.q[0].
+        """Run a wipe_plan.LanePath as it is. The arm must stand at lane.q[0]."""
+        self.run_path(lane.t, lane.q, f"lane u={lane.u:+.3f}")
+
+    def run_path(self, t, q, what):
+        """Run a timed joint path (n,), (n, 7) as it is: the same points at the same times. It is NOT checked here: whoever
+        made it has asked safety.py and are_valid.
 
         The points also get the velocities of the path. Without them the controller moves in straight pieces with a jerk at
         every point, which shows up as force peaks of ~100 N in the estimate from the joint torques.
         """
         with self._motion():
-            velocities = np.gradient(lane.q, lane.t, axis=0)
+            velocities = np.gradient(q, t, axis=0)
             velocities[[0, -1]] = 0.0
-            points = [JointTrajectoryPoint(positions=q.tolist(), velocities=v.tolist(),
-                                           time_from_start=Duration(seconds=float(t)).to_msg())
-                      for t, q, v in zip(lane.t, lane.q, velocities, strict=True)]
-            self._run(JointTrajectory(joint_names=JOINTS, points=points), f"lane u={lane.u:+.3f}")
+            points = [JointTrajectoryPoint(positions=qi.tolist(), velocities=v.tolist(),
+                                           time_from_start=Duration(seconds=float(ti)).to_msg())
+                      for ti, qi, v in zip(t, q, velocities, strict=True)]
+            self._run(JointTrajectory(joint_names=JOINTS, points=points), what)
 
     def run_plan(self, plan, on_state=lambda state, detail="": None):
         """All lanes of a wipe_plan.WipePlan, each after a transfer to its start. Ends at the last lane's retract pose.
@@ -230,24 +236,28 @@ class ArmExecutor:
         if self._stopped is not None:
             raise ArmError(f"{what}: stopped ({self._stopped})")
 
-    def _check_scene(self):
+    def _check_scene(self, need_window=True):
         """MoveIt's scene must hold the stand and everything around the current window, each corner within 1 mm. Otherwise
         nothing may be planned or validated: the arm would go through what is missing."""
         window = self._window
-        if window is None or window.frame_id != "link_base":
+        if window is None and not need_window:
+            boxes = []
+        elif window is not None and window.frame_id == "link_base":
+            boxes = window_boxes(window, **self._surroundings)
+        else:
             raise ArmError(f"no window in link_base on {WINDOW_TOPIC}")
         request = GetPlanningScene.Request()
         request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
         scene = _wait(self._scene.call_async(request), 5.0, "MoveIt planning scene").scene
         objects = {o.id: _corners(o) for o in scene.world.collision_objects if o.primitives}
-        for box in [self._stand, *window_boxes(window, **self._surroundings)]:
+        for box in [self._stand, *boxes]:
             if box.name not in objects:
                 raise ArmError(f"{box.name} is not in MoveIt's scene (is scene_objects running?)")
             off = np.linalg.norm(objects[box.name] - box.corners(), axis=1).max()
             if not off < 0.001:
                 raise ArmError(f"{box.name} is {off * 1000:.0f} mm off in MoveIt's scene: not the current window, or "
                                "scene_objects has another scene_file")
-        if window is self._window:
+        if window is not None and window is self._window:
             self._scene_checked = time.monotonic()
 
     def _blade_gap(self, qs):

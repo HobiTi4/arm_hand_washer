@@ -28,5 +28,6 @@ setup(
         "mujoco_arm = window_washer.mujoco_arm:main",
         "safety_monitor = window_washer.safety_monitor:main",
         "run_recorder = window_washer.run_recorder:main",
+        "wipe_scenario = window_washer.wipe_scenario:main",
     ]},
 )

@@ -27,6 +27,7 @@ APPROACH_TOL = 1.05           # a plan made for exactly max_approach_speed may e
 DEPTH_TOL = 0.001             # [m] of a lane's depth: 4 N on the blade
 CLEARANCE = 0.01              # [m] closer to the surface than this the blade may touch it (error of the measured plane)
 LINK_RADIUS = 0.05            # [m] of the arm around its joint centres
+RETREAT_TOL = 0.0002          # [m] of the way straight back from the surface (joints interpolated between the samples)
 LANE_TOL = 0.005              # [m] between the path and the lane it claims to wipe
 FK_STEP = 0.01                # [rad] the path between two samples is checked in joint steps of at most this
 # --- plausible surface (the arm reaches 0.7 m + tool)
@@ -259,6 +260,24 @@ def check_transfer(t, q, window, limits, kin):
     out = _check_in_front(window, td, points, kin, CLEARANCE) + _check_speed(td, tcp, limits.max_tcp_speed)
     if depth.max() > -CLEARANCE:
         out.append(f"the blade is {_place(-depth.max())} at t={td[depth.argmax()]:.2f} s, not {1000 * CLEARANCE:.0f} mm off it")
+    return out
+
+
+def check_retreat(t, q, window, limits, kin):
+    """Problems of the motion straight back from the surface after a stop, as check_transfer. It may start with the blade on
+    the surface, but it must never go closer to it and has to end CLEARANCE off."""
+    t, q = np.asarray(t, float), np.asarray(q, float)
+    out = _check_timing(t, q, limits, kin)
+    if out:
+        return out
+    td, qd, _ = _dense(t, q)
+    tcp, blade, _ = kin.path(qd)
+    depth = blade_depth(window, tcp, blade)
+    out = _check_speed(td, tcp, limits.max_tcp_speed)
+    if np.max(depth - np.minimum.accumulate(depth)) > RETREAT_TOL:
+        out.append("the way back goes towards the surface")
+    if depth[-1] > -CLEARANCE:
+        out.append(f"it ends {_place(-depth[-1])}")
     return out
 
 

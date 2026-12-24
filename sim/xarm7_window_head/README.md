@@ -20,7 +20,6 @@ UFactory xArm7 з друкованим інструментом-скребком
 | `scripts/make_scene.py` | Сцена з вікном або дошкою будь-якого розміру, в будь-якому місці, на стійці будь-якої висоти |
 | `scripts/render_preview.py` | Превʼю `preview.png` без OpenGL: ІК ставить край гуми на скло |
 | `scripts/plane_error.py` | Сила притиску, якщо скло на −6…+6 мм не там, де заплановано: таблиця й графік |
-
 | `scripts/run_report.py` | Звіт про записаний прогін: сторінка, числа, GIF (див. README пакета `window_washer`) |
 | `scripts/_source_arm_subtree.urdf` | Вихідний URDF руки xArm7, з якого генеруються моделі |
 
