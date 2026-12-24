@@ -29,6 +29,8 @@ DONE = "DONE"
 STOPPED = "STOPPED"                     # detail: the reason
 MOVING_STATES = (SEARCHING, TRANSFER, LANE)             # the arm may move: safety_monitor and run_recorder are active
 
+PLAN_MARKERS_TOPIC = "/wipe/plan_markers"   # visualization_msgs/MarkerArray, latched: the plan, shown by config/wipe.rviz
+
 WRENCH_TOPIC = "/contact_wrench_estimate"   # geometry_msgs/WrenchStamped in link_tcp; force.z > 0 presses into the surface
 FORCE_ZERO_SERVICE = "/contact_monitor/zero"            # std_srvs/Trigger: the blade is in the air now, take this as 0 N
 FORCE_TRUE_TOPIC = "/contact_force_true"    # std_msgs/Float64 [N], MuJoCo arm only: the simulated normal force
