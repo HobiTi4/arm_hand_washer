@@ -1,4 +1,4 @@
-"""For all tests of the repository, also those of the ROS packages: tests marked `timing` get two more chances.
+"""Tests marked `timing` get two more chances. Used by the conftest.py of this folder and of tests/ in the repository.
 
 They measure real time against a tight limit (e.g. 0.3 s without joint states), and GitHub's machines stand still for that
 long now and then. A repeat says so in the output. Mark only such tests; the limits themselves stay as they are.
@@ -7,6 +7,10 @@ import pytest
 from _pytest.runner import runtestprotocol
 
 REPEATS = 2
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", f"timing: measures real time against a tight limit; repeated up to {REPEATS} times")
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -14,9 +14,10 @@ import rclpy
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import JointTrajectoryControllerState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.task import Future
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
@@ -33,44 +34,47 @@ POC = Path(__file__).resolve().parents[1] / "config" / "poc.yaml"
 LANE = SimpleNamespace(u=0.0, t=np.linspace(0, 0.4, 5), q=np.linspace(np.zeros(7), np.full(7, 0.02), 5))
 
 
-class FakeController:
+class FakeController(Node):
     """Trajectory action + joint states of an arm that stands at 0. `ends`: the goal's final state, None = never ends."""
-    accepts, accept_delay, accepts_cancel, publishes, ends, error, closing = True, 0.0, True, True, "succeed", 0, False
-    active = True
+    accepts, accept_delay, accepts_cancel, publishes, active, ends, error = True, 0.0, True, True, True, "succeed", 0
 
-    def __init__(self, node):
+    def __init__(self):
+        super().__init__("fake_controller")
         self.goals, self.cancelled, self.trajectory = 0, 0, None
-        group = ReentrantCallbackGroup()
-        self.pub = node.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
-        self.state_pub = node.create_publisher(JointTrajectoryControllerState, "/xarm7_traj_controller/controller_state", 10)
+        self.frozen = threading.Event()                    # set: it does not answer a goal until it is cleared
+        self.running = None                                # (goal handle, time it started, future of how it ended)
+        self.pub = self.create_publisher(JointState, JOINT_STATES_TOPIC, 10)
+        self.state_pub = self.create_publisher(JointTrajectoryControllerState, "/xarm7_traj_controller/controller_state", 10)
         # steady clock: a step of the wall clock (WSL) would stop the joint states for as long
-        node.create_timer(0.05, self.publish, callback_group=group, clock=Clock(clock_type=ClockType.STEADY_TIME))
-        ActionServer(node, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, callback_group=group,
-                     goal_callback=self.on_goal, cancel_callback=self.on_cancel)
+        self.create_timer(0.02, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        ActionServer(self, FollowJointTrajectory, TRAJECTORY_ACTION, self.execute, goal_callback=self.on_goal,
+                     cancel_callback=lambda _: CancelResponse.ACCEPT if self.accepts_cancel else CancelResponse.REJECT)
 
-    def publish(self):
+    def tick(self):
         if self.active:
             self.state_pub.publish(JointTrajectoryControllerState(joint_names=JOINTS))
         if self.publishes:
+            self.published = time.monotonic()
             self.pub.publish(JointState(name=JOINTS, position=[0.0] * 7))
+        if self.running and not self.running[2].done():
+            goal, started, ended = self.running
+            if goal.is_cancel_requested:
+                self.cancelled += 1
+                ended.set_result("canceled")
+            elif self.ends and time.monotonic() - started > 0.4:
+                ended.set_result(self.ends)
 
     def on_goal(self, goal):
         time.sleep(self.accept_delay)
+        while self.frozen.is_set():
+            time.sleep(0.01)
         self.goals, self.goal, self.trajectory = self.goals + 1, goal, goal.trajectory
         return GoalResponse.ACCEPT if self.accepts else GoalResponse.REJECT
 
-    def on_cancel(self, _):
-        return CancelResponse.ACCEPT if self.accepts_cancel else CancelResponse.REJECT
-
-    def execute(self, goal):
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 0.4 or not (self.ends or self.closing):
-            if goal.is_cancel_requested:
-                self.cancelled += 1
-                goal.canceled()
-                return FollowJointTrajectory.Result()
-            time.sleep(0.02)
-        getattr(goal, self.ends or "abort")()
+    async def execute(self, goal):
+        ended = Future()
+        self.running = goal, time.monotonic(), ended
+        getattr(goal, await ended)()
         return FollowJointTrajectory.Result(error_code=self.error, error_string="tolerance")
 
 
@@ -78,21 +82,24 @@ class FakeController:
 def rig():
     rclpy.init()
     node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
-    controller, arm = FakeController(node), ArmExecutor(node)
-    spinner = MultiThreadedExecutor(8)
-    spinner.add_node(node)
-    thread = threading.Thread(target=spinner.spin, daemon=True)
-    thread.start()
+    controller, arm = FakeController(), ArmExecutor(node)
+    spinners = [SingleThreadedExecutor(), SingleThreadedExecutor()]
+    for spinner, n in zip(spinners, (controller, node), strict=True):
+        spinner.add_node(n)
+    threads = [threading.Thread(target=spinner.spin, daemon=True) for spinner in spinners]
+    for thread in threads:
+        thread.start()
     deadline = time.monotonic() + 10
     while not (arm._action.server_is_ready() and arm._cancel.service_is_ready() and arm._joints[1] is not None
                and arm._controller_seen > 0):
         assert time.monotonic() < deadline
         time.sleep(0.01)
     yield controller, arm
-    controller.closing = True
-    spinner.shutdown()
+    for spinner in spinners:
+        spinner.shutdown()
     rclpy.shutdown()
-    thread.join()
+    for thread in threads:
+        thread.join()
 
 
 def fails(arm, reason, lane=LANE):
@@ -154,19 +161,40 @@ def test_goal_that_never_ends(rig):
     assert controller.cancelled == 1
 
 
-def test_joint_states_stop_during_a_lane(rig):
+def freeze(seconds):
+    """Every Python thread of this process stands still, as if the computer did not run it."""
+    ctypes.PyDLL(None).usleep(int(seconds * 1e6))          # PyDLL keeps the GIL
+
+
+@pytest.mark.parametrize("stall", [0.0, 0.15, 0.3])
+def test_joint_states_stop_during_a_lane(rig, monkeypatch, stall):
+    """The time until the lane is cancelled counts, not until run_lane returns. Also on a slow computer, where this process
+    is late again and again by `stall`."""
     controller, arm = rig
     controller.ends = None
-    threading.Timer(0.3, setattr, (controller, "publishes", False)).start()
-    assert 0.5 < fails(arm, "no joint states") < 2.5       # silent from 0.3 s on, noticed 0.3 s later (CI: slower)
+    halted, halt, over = [], arm._halt, threading.Event()
+    monkeypatch.setattr(arm, "_halt", lambda reason: (halted.append(time.monotonic()), halt(reason)))
+
+    def silence():
+        controller.publishes = False
+        while stall and not over.is_set():
+            freeze(stall)
+            time.sleep(0.005)
+    threading.Timer(0.3, silence).start()
+    try:
+        fails(arm, "no joint states")
+    finally:
+        over.set()
+    noticed = halted[0] - controller.published
+    print(f"stalls of {stall} s: silence noticed after {noticed:.2f} s")
+    assert 0.3 < noticed < 0.4 + 2.5 * stall
     assert controller.cancelled == 1
 
 
 def test_a_stall_of_this_process_is_no_silence_of_the_arm(rig):
     controller, arm = rig
-    freeze = ctypes.PyDLL(None).usleep                     # PyDLL keeps the GIL: every Python thread stands still
     for _ in range(5):
-        threading.Timer(0.1, freeze, (400_000,)).start()
+        threading.Timer(0.1, freeze, (0.4,)).start()
         arm.run_lane(LANE)
 
 
@@ -224,16 +252,21 @@ def test_stop_while_moveit_plans_a_transfer(rig, monkeypatch):
 def test_goal_accepted_after_the_failure_does_not_run(rig):
     """The controller was frozen when the goal came. Nobody waits for the answer any more, and still the arm must not move."""
     controller, arm = rig
-    controller.ends, controller.accept_delay = None, 3.5
-    with pytest.raises(ArmError, match="has not answered the last goal, the arm may still start: press the emergency stop"):
-        arm.run_lane(LANE)
-    with pytest.raises(ArmError, match="NOT reset: the controller has not answered"):
-        arm.reset()
+    controller.ends = None
+    controller.frozen.set()
+    try:
+        with pytest.raises(ArmError, match="has not answered the last goal, the arm may still start: press the emergency stop"):
+            arm.run_lane(LANE)
+        with pytest.raises(ArmError, match="NOT reset: the controller has not answered"):
+            arm.reset()
+    finally:
+        controller.frozen.clear()
     deadline = time.monotonic() + 10
-    while controller.cancelled == 0:
+    while controller.cancelled == 0 or not arm._sent.done():
         assert time.monotonic() < deadline, "the late goal runs"
         time.sleep(0.05)
-    controller.ends, controller.accept_delay = "succeed", 0.0
+    assert controller.goals == 1
+    controller.ends = "succeed"
     arm.reset()
     arm.run_lane(LANE)
 
