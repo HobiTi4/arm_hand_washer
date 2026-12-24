@@ -51,7 +51,7 @@ def test_implausible_window(window, reason, plan):
 # ------------------------------------------------------------------------------------------------------ check_plan
 @pytest.mark.parametrize("press_depth", [0.005, 0.0, -0.05])
 def test_good_plans_pass(press_depth):
-    assert check_plan(make_plan(press_depth), LIMITS, KIN) == []
+    assert check_plan(make_plan(press_depth, retract_speed=0.03), LIMITS, KIN) == []                  # only the way in is slow
 
 
 def edit(lane, **changes):
@@ -78,6 +78,10 @@ def swap_time(t):
     t[100], t[101] = t[101], t[100]
 
 
+def same_time(t):
+    t[101] = t[100]
+
+
 @pytest.mark.parametrize("fault, reason", [
     (lambda ln: edit(ln, q=lambda q: q + 2 * np.pi * np.eye(7)[6]), "joint7 at 8."),              # same TCP, one turn off
     (lambda ln: keep(ln, np.r_[:150, 180:len(ln.t)]), "jumps by"),
@@ -86,7 +90,8 @@ def swap_time(t):
     (lambda ln: make_lane(ln.u, approach_speed=0.03), "towards the surface at 0.03"),
     (lambda ln: make_lane(ln.u, press_depth=0.0065), "blade 6.5 mm behind the surface"),
     (lambda ln: edit(ln, q=nan_at((40, 2))), "not finite"), (lambda ln: edit(ln, t=nan_at(-1)), "not finite"),
-    (lambda ln: edit(ln, t=swap_time), "time does not increase"), (lambda ln: edit(ln, t=lambda t: t + 1), "time does not increase"),
+    (lambda ln: edit(ln, t=swap_time), "time does not increase"), (lambda ln: edit(ln, t=same_time), "time does not increase"),
+    (lambda ln: edit(ln, t=lambda t: t + 1), "time does not increase"),
     (lambda ln: edit(ln, q=lambda q: q[:-1]), "are not (n,), (n, 7) and (n, 7)"), (lambda ln: keep(ln, slice(0, 1)), "are not (n,), (n, 7) and (n, 7)"),
     (lambda ln: keep(ln, slice(12, None)), "the start is not 10 mm off"),
     (lambda ln: edit(ln, wiping=lambda w: ~w), "wiping is not one stretch"),
@@ -98,6 +103,11 @@ def test_every_fault_of_a_lane_is_found(plan, fault, reason):
     problems = check_plan(bad, LIMITS, KIN)
     assert any(p.startswith("lane 1: ") and reason in p for p in problems), problems
     assert all(p.startswith("lane 1: ") for p in problems)
+
+
+def test_lane_starts_and_ends_at_rest():
+    t = np.arange(4.0)
+    assert np.allclose(lane_velocities(t, 0.1 * t[:, None] * np.ones(7))[:, 0], [0, 0.1, 0.1, 0])
 
 
 def test_faults_of_the_whole_plan(plan):
@@ -162,6 +172,18 @@ def test_transfer_is_checked_with_the_velocities_the_controller_gets(plan):
     assert "are not (n,), (n, 7) and (n, 7)" in check_transfer(t, q, qd[:-1], WINDOW, LIMITS, KIN)[0]
     qd[4, 4] = np.nan
     assert check_transfer(t, q, qd, WINDOW, LIMITS, KIN) == ["not finite"]
+
+
+def test_transfer_is_checked_between_its_points(plan):
+    """All points are right here, what the controller does between them is not."""
+    lane = plan.lanes[0]
+    q0, q1 = lane.q[0], lane.q[3]                                            # 2 cm off the surface, and a little closer
+    inwards = 0.03 * (q1 - q0) / np.linalg.norm(KIN.fk(q1)[0] - KIN.fk(q0)[0])               # the TCP at 30 mm/s
+    still, qd = np.array([q0, q0, q0]), np.array([0 * inwards, inwards, 0 * inwards])
+    assert check_transfer([0, 5, 10], still, 0 * qd, WINDOW, LIMITS, KIN) == []
+    assert "the blade is" in " ".join(check_transfer([0, 5, 10], still, qd, WINDOW, LIMITS, KIN))
+    turn = np.array([q0, q0 + 0.19 * np.eye(7)[6]])                          # 0.38 rad/s on average, 0.57 in the middle
+    assert "joint7 at 0.57 rad/s" in " ".join(check_transfer([0, 0.5], turn, 0 * turn, WINDOW, LIMITS, KIN))
 
 
 def test_transfer_with_a_link_in_the_glass_is_refused():
