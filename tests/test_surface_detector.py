@@ -185,11 +185,11 @@ def test_a_slanted_edge_is_refused():
     assert window is None and "not straight, not level" in text
 
 
-def test_views_shifted_along_the_wall_are_refused():
-    """Their distance to the surface is right, only the edges are at different places."""
+def test_a_view_shifted_along_the_wall_is_refused():
+    """Its distance to the surface is right, only its edges are at other places than those of the other views."""
     true = make_window()
     views = [picture(true, *c) for c in CORNERS]
-    window, text = detect([View(v.label, v.depth, K, v.R, v.p + (0.04 if i % 2 else 0) * true.rotation[:, 1]) for i, v in enumerate(views)])
+    window, text = detect([View(v.label, v.depth, K, v.R, v.p + (0.04 if i == 3 else 0) * true.rotation[:, 1]) for i, v in enumerate(views)])
     assert window is None and "or the views disagree (scatter" in text
 
 
