@@ -39,8 +39,8 @@ DISTANCE_RANGE = (0.3, 1.3)   # [m] from the arm base axis to the surface, along
 MAX_TILT = math.radians(30)   # of the normal from horizontal
 # --- watchdog
 SPEED_WINDOW = 0.1            # [s] the measured speed is the mean over this time
-# Time stamps and reception differ by more: the clock of the stamps was set, ignore them. By less: the message was late
-# (seen: 0.12 s on a busy computer). The clock steps of WSL are 0.45 and 3.2 s.
+# From one message to the next the time stamps and the reception differ by more: the clock of the stamps was set. By less:
+# a message was late (seen: 0.12 s on a busy computer). The clock steps of WSL are 0.45 and 3.2 s.
 CLOCK_STEP = 0.3              # [s]
 # The force that counts is the median over this time. A velocity step (a cancel, a path without velocities) makes the
 # ESTIMATE jump by up to 350 N for 1-3 ms, i.e. one sample: the median drops it, a low-pass would let it trip the limit.
@@ -329,7 +329,8 @@ class Watchdog:
         self._forces = deque()             # (time, estimate) the median is taken of
         self._q = self._stamp = None       # of the last joint states
         self._silent_ticks = 0
-        self._track = deque()              # (now, stamp, TCP position, joints) of the last SPEED_WINDOW
+        self._track = deque()              # (now, measured, TCP position, joints) of the last SPEED_WINDOW, see on_joints
+        self._last = None                  # (now, stamp, measured, time since the one before) of the last joint states
         self._ceiling = {}                 # see _allowed
 
     def raise_alarm(self, reason):
@@ -401,7 +402,16 @@ class Watchdog:
         if not self.active:
             return
         tcp, blade, _ = self.kin.fk(q)
-        track.append((now, now if stamp is None else stamp, tcp, q))
+        # `measured` runs with the time stamps, which are right even if a message is late, but without the steps of their
+        # clock: over a step it runs with the reception, or like before if messages come in a burst.
+        stamp = now if stamp is None else stamp
+        last_now, last_stamp, measured, before = self._last or (now, stamp, 0.0, 0.0)
+        passed = stamp - last_stamp
+        if abs(passed - (now - last_now)) > CLOCK_STEP:
+            passed = max(now - last_now, before)
+        measured += passed
+        self._last = now, stamp, measured, passed
+        track.append((now, measured, tcp, q))
         while len(track) > 1 and now - track[1][0] >= SPEED_WINDOW - 1e-6:
             track.popleft()
         if self.window is not None:
@@ -409,10 +419,8 @@ class Watchdog:
             limit = self._allowed("depth", depth, self._depth_limit(), DEPTH_MARGIN)
             if depth > limit:
                 self.raise_alarm(f"blade {1000 * depth:.1f} mm behind the surface, limit {1000 * limit:.1f} mm (negative: in front)")
-        dt, dt_stamps = now - track[0][0], track[-1][1] - track[0][1]
-        if dt >= SPEED_WINDOW - 1e-6:
-            if abs(dt_stamps - dt) < CLOCK_STEP:
-                dt = max(dt, dt_stamps)                                # the older message may have been received late
+        if now - track[0][0] >= SPEED_WINDOW - 1e-6:
+            dt = max(now - track[0][0], measured - track[0][1])        # the older message may have been received late
             speed = np.linalg.norm(tcp - track[0][2]) / dt
             if speed > self.limits.max_tcp_speed:
                 self.raise_alarm(f"TCP at {speed:.3f} m/s, limit {self.limits.max_tcp_speed} m/s")

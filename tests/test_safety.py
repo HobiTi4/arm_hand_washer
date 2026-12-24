@@ -392,24 +392,22 @@ def test_a_step_of_the_clock_changes_nothing(plan, clock):
     assert seen[clock] <= seen["right"] + 0.021 and seen["right"] < 0.1
 
 
-def test_late_joint_states_are_no_overspeed(plan):
-    """On a busy computer the messages arrive up to 40 ms late, some in bursts, and now and then one 0.13 or 0.2 s late after
-    a gap (the queue overflowed); their stamps are right."""
+@pytest.mark.parametrize("set_clock", [False, True], ids=["steady clock", "clock set all the time"])
+def test_late_joint_states_are_no_overspeed(plan, set_clock):
+    """On a busy computer the messages arrive up to 40 ms late, now and then 0.13 or 0.2 s, and those that waited behind
+    them in a burst; the queue holds 10, older ones are lost. Their stamps are right."""
     lane, rng = plan.lanes[0], np.random.default_rng(0)
     dog = Run().dog
-    now, gap = 0.0, 0.0
-    for k, s in enumerate(np.arange(0, lane.t[-1], 0.01)):
-        if k % 100 == 50:
-            gap = [0.13, 0.2][k // 100 % 2]
-            sent = s                                                         # this one arrives `gap` late, the next ones are lost
-            now = 100 + s + gap
-        elif s < now - 100:
-            continue
-        else:
-            sent, now = s, max(now, 100 + s + rng.choice([0.0, 0.002, 0.04], p=[0.6, 0.3, 0.1]))
-        dog.on_joints(now, 100 + sent, np.array([np.interp(sent, lane.t, x) for x in lane.q.T]))
+    now = 0.0
+    for k, sent in enumerate(np.arange(0, lane.t[-1], 0.01)):
+        late = [0.13, 0.2][k // 100 % 2] if k % 100 == 50 else rng.choice([0.0, 0.002, 0.04], p=[0.6, 0.3, 0.1])
+        if sent < now - 100 - 0.1:
+            continue                                                         # lost
+        now = max(now, 100 + sent + late)
+        # the clock of the stamps as on a WSL machine, but every 0.7 s instead of every 30: back by 0.45 s, forward by 3.2 s
+        clock = 2.75 * (sent // 0.7) - 0.45 * (sent % 0.7 > 0.6) if set_clock else 0.0
+        dog.on_joints(now, 100 + sent + clock, np.array([np.interp(sent, lane.t, x) for x in lane.q.T]))
         assert dog.alarm is None
-    assert gap
 
 
 def test_elbow_that_swings_while_the_tcp_stands_still(plan):

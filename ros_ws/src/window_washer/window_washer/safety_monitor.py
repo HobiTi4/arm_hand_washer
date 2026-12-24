@@ -63,7 +63,7 @@ class SafetyMonitor(Node):
         self.create_subscription(String, STOP_TOPIC, self.on_stop, 10)
         self.create_subscription(String, STATE_TOPIC, self.on_state, WINDOW_QOS)
         self.create_subscription(WindowMsg, WINDOW_TOPIC, self.on_window, WINDOW_QOS)
-        self.create_subscription(JointState, JOINT_STATES_TOPIC, self.on_joint_states, 10)
+        self.create_subscription(JointState, JOINT_STATES_TOPIC, self.on_joint_states, 50)    # 0.3 s: none lost if held up
         self.create_subscription(WrenchStamped, WRENCH_TOPIC, self.on_wrench, 10)
         # Only time.monotonic() and a steady timer in this node: the wall clock may be set by seconds at any moment
         self.create_timer(TICK, self.on_tick, clock=Clock(clock_type=ClockType.STEADY_TIME))

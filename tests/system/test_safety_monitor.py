@@ -65,9 +65,14 @@ def arm(ros):
             t0 = time.monotonic()
             for k in range(int(seconds * rate)):
                 self.spin(max(t0 + k / rate - time.monotonic(), 0))
-                s = begin + speed * (time.monotonic() - t0)
+                # position and time stamp of the same moment, also if this process is held up right here
+                while True:
+                    before, stamp, now = time.monotonic(), self.node.get_clock().now(), time.monotonic()
+                    if now - before < 0.002:
+                        break
+                s = begin + speed * (now - t0)
                 msg = JointState(name=JOINTS, position=[float(np.interp(s, lane.t, x)) for x in lane.q.T])
-                msg.header.stamp = (self.node.get_clock().now() + Duration(seconds=clock(s))).to_msg()
+                msg.header.stamp = (stamp + Duration(seconds=clock(s))).to_msg()
                 self.joints.publish(msg)
                 if force is not None:
                     wrench = WrenchStamped()
