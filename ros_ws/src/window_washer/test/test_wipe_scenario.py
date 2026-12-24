@@ -132,15 +132,20 @@ class Others:
             self.until(lambda state=state: self.states[-1].startswith(state), timeout)
 
     def refused(self, reason):
-        state, motions = self.states[-1], list(self.scenario.arm.motions)
+        state, moving = self.states[-1], self.states[-1].startswith("LANE")
+        motions = list(self.scenario.arm.motions)
         ok, message = self.call(START_SERVICE)
         assert not ok and reason in message, message
-        assert (self.states[-1], self.scenario.arm.motions) == (state, motions)
+        assert self.states[-1] == state and (moving or self.scenario.arm.motions == motions)
 
     def close(self):
+        self.scenario.halt("the test is over")
+        self.scenario.worker.join(10)
         self.executor.shutdown()
-        rclpy.shutdown()
         self.thread.join(10)
+        for node in (self.scenario, *self.nodes.values()):                             # otherwise the next test hears them
+            node.destroy_node()
+        rclpy.shutdown()
 
 
 @pytest.fixture
@@ -312,7 +317,7 @@ def test_a_blade_on_the_surface_first_goes_straight_back(make):
 def test_force_zero(make, depth, answers, end):
     o = ready(make(f"press_depth:={depth}"))
     o.start("WAIT_CONFIRM")
-    o.zero_answers = answers
+    o.zero_answers = list(answers)
     o.start()
     o.until(lambda: o.states[-1].startswith(("DONE", "STOPPED")), 30)
     assert o.states[-1].startswith(end)
