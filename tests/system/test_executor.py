@@ -70,8 +70,8 @@ def blade_gap(arm, qs):
     return -blade_depth(WINDOW, position, direction).max()
 
 
-def commanded_speed(tcp, trajectory, dt=0.02):
-    """Largest TCP speed [m/s] of a trajectory with positions and velocities, interpolated as the controller does
+def commanded_speed(points, trajectory, dt=0.02):
+    """Largest speed [m/s] of points(q) in a trajectory with positions and velocities, interpolated as the controller does
     (cubic). Not from the joint states: on a loaded machine the controller stalls and catches up."""
     t = np.array([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in trajectory.points])
     q, v = (np.array([getattr(p, name) for p in trajectory.points]) for name in ("positions", "velocities"))
@@ -79,9 +79,9 @@ def commanded_speed(tcp, trajectory, dt=0.02):
     i = np.clip(np.searchsorted(t, x, side="right") - 1, 0, len(t) - 2)
     h = np.diff(t)[i][:, None]
     s = (x - t[i])[:, None] / h
-    path = tcp((1 + 2 * s) * (1 - s) ** 2 * q[i] + s * (1 - s) ** 2 * h * v[i]
+    path = points((1 + 2 * s) * (1 - s) ** 2 * q[i] + s * (1 - s) ** 2 * h * v[i]
                + s**2 * (3 - 2 * s) * q[i + 1] + s**2 * (s - 1) * h * v[i + 1])
-    return np.linalg.norm(np.diff(path, axis=0), axis=1).max() / dt
+    return np.linalg.norm(np.diff(path, axis=0), axis=-1).max() / dt
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +98,8 @@ def rig(tmp_path_factory):
              start(["ros2", "run", "window_washer", "scene_objects"], **out),
              start(["ros2", "run", "window_washer", "window_source"], **out)]
     rclpy.init()
-    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC)])
+    node = rclpy.create_node("test_executor", cli_args=["--ros-args", "--params-file", str(POC),
+                                                         "-p", "max_arm_speed:=0.5"])     # shorter transfers, quicker test
     arm, recorder = ArmExecutor(node), Recorder(node)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
@@ -173,6 +174,12 @@ def test_no_planned_transfer_goes_through_the_glass(rig, monkeypatch):
     monkeypatch.setattr(executor, "check_transfer", noted)
     trajectory = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
     assert commanded_speed(Tcp(), trajectory) <= 0.04                   # stretched ~5 times: velocities scaled as well
+    monkeypatch.setattr(arm, "_max_arm_speed", 0.05)                    # the value of poc.yaml, for every part of the arm
+    slow = arm._plan_transfer(np.array(home), np.array(NEAR[0.085]))
+    parts = commanded_speed(lambda q: arm._kin.path(q)[2], slow)
+    print(f"elbow, tool and camera at most {1000 * parts:.1f} mm/s; "
+          f"{executor._duration(slow):.0f} s instead of {executor._duration(trajectory):.0f} s")
+    assert parts <= 0.05
     print(f"\n{len(gaps)} plans, blade off the glass by at least {np.round(np.array(gaps) * 1000, 1)} mm")
     assert len(gaps) >= executor.GOOD_PLANS and min(gaps) > 0.01    
 

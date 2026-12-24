@@ -8,6 +8,7 @@
     approach_dist: 0.02           # approach / retract distance off the surface; never closer than the lane itself
     wipe_speed: 0.04              # TCP speed along the lanes [m/s]
     transfer_speed: 0.04          # largest TCP speed between lanes, to view poses and home [m/s]
+    max_arm_speed: 0.05           # largest speed of any part of the arm and the tool (elbow, camera) in these motions [m/s]
     # start and end of every run, reference of the planner: off the surface, camera towards it, > 1.4 rad from the joint limits,
     # in front of the recess that scene_objects assumes around a window (0.195 m deep) for every window 0.65 m away or more
     home_q: [-0.63, -0.72, -0.61, 1.4, 1.0, 1.56, -0.66]

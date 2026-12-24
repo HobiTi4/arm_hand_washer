@@ -13,6 +13,7 @@ Safety rules:
   safety_monitor cancels it. Neither replaces the emergency stop.
 """
 from contextlib import contextmanager
+from dataclasses import replace
 import os
 import threading
 import time
@@ -36,12 +37,13 @@ from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from window_washer_msgs.msg import Window as WindowMsg
 
-from window_washer.contact_force import JOINTS, ArmModel
+from window_washer.contact_force import JOINTS
+from window_washer.safety import CLEARANCE, SafetyModel, check_plan, check_transfer, lane_velocities
+from window_washer.safety_monitor import read_limits
 from window_washer.scene_objects import Box, floor_box, load_kinds, stand_box, window_boxes
 from window_washer.scene_objects_node import collision_object
-from window_washer.safety import CLEARANCE, SafetyModel, check_transfer
-from window_washer.safety_monitor import read_limits
 from window_washer.stall_guard import goal_tolerances
+from window_washer.strokes import BLADE_LENGTH
 from window_washer.topics import JOINT_STATES_TOPIC, LANE, STOP_TOPIC, TRAJECTORY_ACTION, TRANSFER
 from window_washer.window import matrix_from_quat_xyzw
 from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
@@ -51,12 +53,13 @@ STALE_AFTER = 0.3                # [s] joint states older than this: the arm's p
 AT_POSE = 0.005                  # [rad] per joint: the arm stands at a path's first point
 JOINT_SPEED_SCALE = 0.1          # share of the joint speed limits (2.14 rad/s) in transfers, on top of transfer_speed
 OFF_SURFACE = CLEARANCE + 0.002  # [m] in front of the surface: the planned transfers; safety.check_transfer wants CLEARANCE
+OFF_FRAME = 0.01                 # [m] of air to the frame, sill and wall in transfers: the camera does not see them better
 PLANNING_TIME = 2.0              # [s] at most per plan; ~0.2 s is usual
-# MoveIt plans at random: up to 7 of 8 plans fail its own final check, others make large detours. So for each transfer,
-# while the arm stands: plan until GOOD_PLANS have passed all checks, for at most PLANNING_BUDGET.
-GOOD_PLANS = 4
-PLANNING_BUDGET = 20.0           # [s]
+# MoveIt plans at random: some plans fail its own final check, others make large detours. So while the arm stands: plan
+# until GOOD_PLANS have passed all checks, but at most PLANS times, and take the fastest.
+GOOD_PLANS, PLANS = 4, 16
 _ERROR_NAMES = {v: n for n in dir(MoveItErrorCodes) if n.isupper() and isinstance(v := getattr(MoveItErrorCodes, n), int)}
+_NO_ANSWER = "the controller has not answered the last goal, the arm may still start: press the emergency stop"
 
 
 class ArmError(RuntimeError):
@@ -69,16 +72,21 @@ class ArmExecutor:
         share = get_package_share_directory("window_washer_description")
         self._limits = read_limits(node)                   # ValueError without config/poc.yaml
         self.transfer_speed = _parameter(node, "transfer_speed", 0.04)
+        self._max_arm_speed = _parameter(node, "max_arm_speed", 0.05)
+        if not self._max_arm_speed > 0:
+            raise ValueError(f"max_arm_speed must be > 0, not {self._max_arm_speed}")
         if not 0 < self.transfer_speed <= self._limits.max_tcp_speed:
             raise ValueError(f"transfer_speed {self.transfer_speed} must be > 0 and <= max_tcp_speed {self._limits.max_tcp_speed}")
         # what the scene_objects node puts into MoveIt's scene: the same files as for that node
         config = os.path.join(share, "config")
         self._surroundings, self._stand_size = load_kinds(
             config, _parameter(node, "scene_file", os.path.join(config, "scene_sim.yaml")))
-        model = os.path.join(share, "mjcf", "xarm7_tool.xml")
-        self._model, self._kin = ArmModel(model), SafetyModel(model)                # TCP speeds, safety checks
+        self._kin = SafetyModel(os.path.join(share, "mjcf", "xarm7_tool.xml"))
         self._max_lag = _parameter(node, "max_lag", 0.15)
         self._stopped = None                               # reason of the stop; None = motions are allowed
+        self._stops = 0                                    # number of calls of stop() so far, see reset()
+        self._stop_lock = threading.Lock()                 # of the two above
+        self._sent = None                                  # future: the controller's answer to the last goal
         self._joints = (float("-inf"), None)               # (time of arrival, q)
         self._controller_seen = float("-inf")              # time of the controller's last state message
         self._window = None
@@ -99,8 +107,9 @@ class ArmExecutor:
 
     # --- state
 
-    def wait_ready(self, timeout=60.0):
-        """Wait for the arm, MoveIt and the window in MoveIt's scene; ArmError says what is missing after `timeout`."""
+    def wait_ready(self, timeout=60.0, need_window=True):
+        """Wait for the arm, MoveIt and the window in MoveIt's scene; ArmError says what is missing after `timeout`.
+        need_window=False, here and in are_valid: no window is known yet, the stand and the floor are enough."""
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -111,7 +120,7 @@ class ArmExecutor:
                         raise ArmError(f"{name} is not running")
                 self.current_q()
                 self._check_controller()
-                self._check_scene()
+                self._check_scene(need_window)
                 return
             except ArmError as e:
                 if time.monotonic() > deadline:
@@ -132,10 +141,10 @@ class ArmExecutor:
         the scene does not hold the current window (checked at most once a second)."""
         return self.are_valid([q])[0]
 
-    def are_valid(self, qs):
+    def are_valid(self, qs, need_window=True):
         """is_valid for many poses (n, 7), a few requests at a time: faster than one by one."""
         if time.monotonic() - self._scene_checked > 1.0:
-            self._check_scene()
+            self._check_scene(need_window)
         valid = []
         for i in range(0, len(qs), 8):                     # a ROS service queues 10 requests and drops the rest
             futures = [self._validity.call_async(GetStateValidity.Request(robot_state=_robot_state(q), group_name=GROUP))
@@ -146,13 +155,14 @@ class ArmExecutor:
     # --- motion
 
     def move_to(self, q):
-        """Transfer to q: planned by MoveIt around the scene, the TCP never faster than the parameter transfer_speed.
+        """Transfer to q: planned by MoveIt around the scene. The TCP is never faster than the parameter transfer_speed, no
+        part of the arm and the tool faster than max_arm_speed.
         Refused if the start or the end does not pass safety.check_transfer, e.g. with the blade on the surface."""
         with self._motion():
             now, q = self.current_q(), np.asarray(q, float)
             self._check_scene()
             for name, pose in (("start", now), ("end", q)):
-                problems = self._problems([0.0, 1.0], [pose, pose])
+                problems = self._problems([0.0, 1.0], [pose, pose], np.zeros((2, 7)))
                 if problems:
                     raise ArmError(f"transfer refused, at its {name}: {problems}")
                 if not self.is_valid(pose):
@@ -161,49 +171,68 @@ class ArmExecutor:
                 self._run(self._plan_transfer(now, q), "transfer")
 
     def run_lane(self, lane):
-        """Run a wipe_plan.LanePath as it is: the same points at the same times. The arm must stand at lane.q[0].
+        """Run a wipe_plan.LanePath as it is. The arm must stand at lane.q[0]."""
+        self.run_path(lane.t, lane.q, f"lane u={lane.u:+.3f}")
+
+    def run_path(self, t, q, what):
+        """Run a timed joint path (n,), (n, 7) as it is: the same points at the same times. It is NOT checked here: whoever
+        made it has asked safety.py and are_valid.
 
         The points also get the velocities of the path. Without them the controller moves in straight pieces with a jerk at
         every point, which shows up as force peaks of ~100 N in the estimate from the joint torques.
         """
         with self._motion():
-            velocities = np.gradient(lane.q, lane.t, axis=0)
-            velocities[[0, -1]] = 0.0
-            points = [JointTrajectoryPoint(positions=q.tolist(), velocities=v.tolist(),
-                                           time_from_start=Duration(seconds=float(t)).to_msg())
-                      for t, q, v in zip(lane.t, lane.q, velocities, strict=True)]
-            self._run(JointTrajectory(joint_names=JOINTS, points=points), f"lane u={lane.u:+.3f}")
+            points = [JointTrajectoryPoint(positions=qi.tolist(), velocities=v.tolist(),
+                                           time_from_start=Duration(seconds=float(ti)).to_msg())
+                      for ti, qi, v in zip(t, q, lane_velocities(t, q), strict=True)]
+            self._run(JointTrajectory(joint_names=JOINTS, points=points), what)
 
     def run_plan(self, plan, on_state=lambda state, detail="": None):
         """All lanes of a wipe_plan.WipePlan, each after a transfer to its start. Ends at the last lane's retract pose.
+        Refused if safety.check_plan finds a problem or the plan is for another window than /window.
         on_state(TRANSFER) and on_state(LANE, index) are called before each motion, with the arguments of
-        topics.format_state."""
+        topics.format_state: TRANSFER when the lane before is finished, LANE when the arm stands at the lane's start."""
         with self._motion():
             self._check_scene()
-            if np.abs(plan.window.corners() - self._window.corners()).max() > 0.001:
-                raise ArmError("refused: the plan was made for another window than the current one")
+            self._check_window(plan.window, 0.001)
+            problems = check_plan(plan, self._limits, self._kin)
+            if problems:
+                raise ArmError(f"the plan is not safe: {'; '.join(problems)}")
             for i, lane in enumerate(plan.lanes):
                 on_state(TRANSFER)
                 self.move_to(lane.q[0])
+                self._check_window(plan.window, self._limits.max_window_jump)
                 on_state(LANE, i)
                 self.run_lane(lane)
 
     def stop(self, reason):
         """Stop the arm now and refuse every motion until reset(). Callable from any thread, any number of times."""
+        with self._stop_lock:
+            self._stops += 1
+            self._halt(reason)
+
+    def reset(self):
+        """Allow motions again after a stop. Only for the operator's RESET_SERVICE. Waits until the stopped motion has
+        returned. ArmError, and the stop stays, if the arm could still move or somebody stops again meanwhile."""
+        stops = self._stops
+        with self._busy:
+            if self._sent is not None and not self._sent.done():
+                raise ArmError(f"NOT reset: {_NO_ANSWER}")
+            # answered after the stop's own cancel requests, so none of them can still hit the next motion
+            _wait(self._cancel.call_async(CancelGoal.Request()), 2.0, "NOT reset: controller")
+            with self._stop_lock:
+                if self._stops != stops:
+                    raise ArmError(f"NOT reset: stopped again during the reset ({self._stopped})")
+                self._stopped = None
+
+    # --- internals
+
+    def _halt(self, reason):
+        """What stop() does. A motion that fails calls this one: it is no new stop for a reset() that waits for its end."""
         if self._stopped is None:
             self._stopped = reason or "no reason given"
             self.node.get_logger().error(f"STOP: {self._stopped}")
         self._cancel.call_async(CancelGoal.Request())      # zero goal id and time = every goal of the controller
-
-    def reset(self):
-        """Allow motions again after a stop. Only for the operator's RESET_SERVICE. Waits until the stopped motion has
-        returned."""
-        with self._busy:
-            # answered after the stop's own cancel requests, so none of them can still hit the next motion
-            _wait(self._cancel.call_async(CancelGoal.Request()), 2.0, "reset: controller")
-            self._stopped = None
-
-    # --- internals
 
     def _on_joint_states(self, msg):
         position = dict(zip(msg.name, msg.position, strict=False))
@@ -236,7 +265,7 @@ class ArmExecutor:
             self._check_not_stopped("refused")
             yield
         except BaseException as e:
-            self.stop(str(e) or type(e).__name__)
+            self._halt(str(e) or type(e).__name__)
             raise
         finally:
             self._busy.release()
@@ -245,20 +274,30 @@ class ArmExecutor:
         if self._stopped is not None:
             raise ArmError(f"{what}: stopped ({self._stopped})")
 
-    def _check_scene(self):
+    def _check_window(self, window, limit):
+        """The plan's window must still be the current one, every corner within `limit` [m]."""
+        now = self._window
+        if now is None or now.kind != window.kind:
+            raise ArmError(f"the plan's {window.kind} is not on {WINDOW_TOPIC} any more")
+        off = np.linalg.norm(now.corners() - window.corners(), axis=1).max()
+        if not off <= limit:
+            raise ArmError(f"the plan was made for another window: {WINDOW_TOPIC} is {off * 1000:.0f} mm away from it")
+
+    def _check_scene(self, need_window=True):
         """MoveIt's scene must hold the stand, the floor and everything around the current window, each corner within 1 mm,
         and nothing of another window. Otherwise nothing may be planned or validated: the arm would go through what is
         missing."""
         window = self._window
-        if window is None or window.frame_id != "link_base":
-            raise ArmError(f"no window in link_base on {WINDOW_TOPIC}")
-        if window.kind not in self._surroundings:
-            raise ArmError(f"unknown kind of window '{window.kind}'")
+        if window is None and not need_window:
+            boxes = []
+        elif window is None or window.frame_id != "link_base" or window.kind not in self._surroundings:
+            raise ArmError(f"no window or board in link_base on {WINDOW_TOPIC}")
+        else:
+            boxes = window_boxes(window, **self._surroundings[window.kind])
         request = GetPlanningScene.Request()
         request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
         scene = _wait(self._scene.call_async(request), 5.0, "MoveIt planning scene").scene
         objects = {o.id: _corners(o) for o in scene.world.collision_objects if o.primitives}
-        boxes = window_boxes(window, **self._surroundings[window.kind])
         for name in objects:
             if name.startswith("window_") and name not in {b.name for b in boxes}:
                 raise ArmError(f"MoveIt's scene still has {name} of another window")
@@ -269,26 +308,29 @@ class ArmExecutor:
             if not off < 0.001:
                 raise ArmError(f"{box.name} is {off * 1000:.0f} mm off in MoveIt's scene: not the current window, or "
                                "scene_objects has another scene_file")
-        if window is self._window:
+        if window is not None and window is self._window:
             self._scene_checked = time.monotonic()
 
-    def _problems(self, t, q):
+    def _problems(self, t, q, qd):
         """Why safety refuses this transfer, "" if it does not."""
-        return "; ".join(check_transfer(t, q, self._window, self._limits, self._kin))
+        return "; ".join(check_transfer(t, q, qd, self._window, self._limits, self._kin))
 
     def _plan_transfer(self, start, goal):
-        """Collision-free timed trajectory from MoveIt, slowed down to transfer_speed. The arm does not move here.
+        """Collision-free timed trajectory from MoveIt, slowed down. The arm does not move here.
 
-        For this plan only, a slab OFF_SURFACE in front of the surface's plane and 1 m wider on every side joins the
-        scene: the blade may touch the glass in MoveIt's scene (for the lanes), but never during a transfer.
+        For this plan only the scene has more: a slab OFF_SURFACE in front of the surface's plane and 1 m wider on every side,
+        because the blade may touch the glass in MoveIt's scene (for the lanes), but never during a transfer; and
+        everything around the glass is OFF_FRAME larger on every side.
         """
         w, thick = self._window, 0.1
         slab = Box("transfer_keep_out", np.array([w.width + 2, w.height + 2, thick]),
                    w.position + (OFF_SURFACE - thick / 2) * w.normal, w.rotation, w.frame_id)
+        grown = [replace(b, size=b.size + 2 * OFF_FRAME) for b in window_boxes(w, **self._surroundings[w.kind])
+                 if not b.name.startswith("window_glass")]
         request = MoveGroup.Goal()
         request.planning_options.plan_only = True          # MoveIt never moves the arm itself
         request.planning_options.planning_scene_diff = PlanningScene(is_diff=True, robot_state=RobotState(is_diff=True))
-        request.planning_options.planning_scene_diff.world.collision_objects = [collision_object(slab)]
+        request.planning_options.planning_scene_diff.world.collision_objects = [collision_object(b) for b in (slab, *grown)]
         r = request.request
         r.group_name, r.start_state = GROUP, _robot_state(start)
         r.goal_constraints = [Constraints(joint_constraints=[
@@ -296,8 +338,9 @@ class ArmExecutor:
             for j, x in zip(JOINTS, goal, strict=True)])]
         r.max_velocity_scaling_factor = r.max_acceleration_scaling_factor = JOINT_SPEED_SCALE
         r.allowed_planning_time, r.num_planning_attempts = PLANNING_TIME, 4      # MoveIt combines 4 into a shorter one
-        good, why, deadline = [], "", time.monotonic() + PLANNING_BUDGET
-        while len(good) < GOOD_PLANS and time.monotonic() < deadline and self._stopped is None:
+        good, why = [], ""
+        for _ in range(PLANS):
+            self._check_not_stopped("transfer")            # a stop ends the planning, reset() waits for that
             handle = _wait(self._move_group.send_goal_async(request), 5.0, "MoveIt planning")
             if not handle.accepted:
                 raise ArmError("MoveIt rejected the planning request")
@@ -308,25 +351,27 @@ class ArmExecutor:
                 continue
             self._slow_down(trajectory)
             problems = self._problems([_seconds(p.time_from_start) for p in trajectory.points],
-                                      [p.positions for p in trajectory.points])
+                                      [p.positions for p in trajectory.points], [p.velocities for p in trajectory.points])
             if problems:
                 why = problems
-            else:
-                good.append(trajectory)
-        self._check_not_stopped("transfer")
+                continue
+            good.append(trajectory)
+            if len(good) == GOOD_PLANS:
+                break
         if not good:
-            raise ArmError(f"no transfer found in {PLANNING_BUDGET:.0f} s, for example: {why} (is the start or the end too "
+            raise ArmError(f"no transfer found in {PLANS} plans, for example: {why} (is the start or the end too "
                            "close to the surface, its frame or the stand?)")
         return min(good, key=_duration)                    # the fastest one: the TCP has the shortest way
 
     def _slow_down(self, trajectory):
-        """In place: the same path with the time stretched wherever the TCP would be faster than transfer_speed. The
-        controller plays a cubic through positions and velocities, so the velocities shrink by the same factor. No
-        accelerations: with them it would play a quintic."""
+        """In place: the same path with the time stretched wherever the TCP would be faster than transfer_speed or any part of
+        the arm and the tool faster than max_arm_speed. The controller plays a cubic through positions and velocities, so
+        the velocities shrink by the same factor. No accelerations: with them it would play a quintic."""
         stretch = []
         for p in trajectory.points:
-            speed = np.linalg.norm(self._model.evaluate(p.positions)[1][:3] @ p.velocities)
-            stretch.append(max(1.0, speed / (0.95 * self.transfer_speed)))     # 5 % for the curve between the points
+            tcp, arm = self._speeds(np.array(p.positions), np.array(p.velocities))
+            stretch.append(max(1.0, tcp / (0.95 * self.transfer_speed), arm / (0.95 * self._max_arm_speed)))
+            # 0.95: 5 % for the curve between the points
         times = [_seconds(p.time_from_start) for p in trajectory.points]
         t = 0.0
         for i, p in enumerate(trajectory.points):
@@ -334,6 +379,13 @@ class ArmExecutor:
                 t += (times[i] - times[i - 1]) * max(stretch[i - 1], stretch[i])
             p.time_from_start = Duration(seconds=t).to_msg()
             p.velocities, p.accelerations = [v / stretch[i] for v in p.velocities], []
+
+    def _speeds(self, q, qd):
+        """Speed [m/s] of the TCP and of the fastest part (joint centres, corners of tool and camera, ends of the blade)."""
+        h = 1e-4
+        tcp, blade, points = (b - a for a, b in zip(self._kin.fk(q), self._kin.fk(q + h * qd), strict=True))
+        parts = np.vstack([points, tcp + BLADE_LENGTH / 2 * blade, tcp - BLADE_LENGTH / 2 * blade])
+        return np.linalg.norm(tcp) / h, np.linalg.norm(parts, axis=1).max() / h
 
     def _run(self, trajectory, what):
         """Send a trajectory that starts where the arm stands and wait for its end."""
@@ -347,10 +399,14 @@ class ArmExecutor:
         tolerances = goal_tolerances(np.array([_seconds(p.time_from_start) for p in trajectory.points]),
                                      np.array([p.positions for p in trajectory.points]), self._max_lag)
         goal = FollowJointTrajectory.Goal(trajectory=trajectory, **tolerances)
-        accepted = self._action.send_goal_async(goal)
-        # a stop that overtook the goal on its way to the controller found nothing to cancel: cancel again
-        accepted.add_done_callback(lambda _: self._stopped is not None and self.stop(self._stopped))
-        handle = _wait(accepted, 2.0, f"{what}: controller")
+        self._sent = accepted = self._action.send_goal_async(goal)
+        # A stop that overtook the goal on its way found nothing to cancel, and a controller that was frozen accepts it even
+        # after the timeout below, when nobody waits any more: cancel again.
+        accepted.add_done_callback(lambda _: self._stopped is not None and self._halt(self._stopped))
+        try:
+            handle = _wait(accepted, 2.0, "")
+        except ArmError as e:
+            raise ArmError(f"{what}: {_NO_ANSWER}") from e
         if not handle.accepted:
             raise ArmError(f"{what}: rejected by the controller")
         done, result = threading.Event(), handle.get_result_async()
@@ -370,7 +426,7 @@ class ArmExecutor:
                     raise ArmError(f"{what}: not finished 3 s after its planned end")
             self._check_not_stopped(what)
         except BaseException as e:
-            self.stop(str(e) or type(e).__name__)
+            self._halt(str(e) or type(e).__name__)
             if not done.wait(1.0):
                 raise ArmError(f"{e}; the controller did NOT confirm the stop: press the emergency stop") from e
             raise
