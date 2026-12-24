@@ -15,8 +15,6 @@ from window_washer.topics import STOP_TOPIC, WAIT_CONFIRM
 from window_washer.window import Window
 
 DEPTH = -0.03                   # closer than executor.NEAR: after a stop in a lane the arm has to go back first
-# faster than the arm may ever be, to keep the test short
-FAST = dict(press_depth=DEPTH, wipe_speed=0.08, transfer_speed=0.12, max_tcp_speed=0.15, max_arm_speed=0.15, max_joint_speed=1.0)
 
 
 @pytest.fixture
@@ -44,7 +42,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
 
     # --- parts that are missing are named one by one, and nothing moves
     rig.run("arm", ["ros2", "launch", "window_washer_description", "fake_moveit.launch.py", "show_rviz:=false"])
-    rig.scenario(scene_file=scene.surroundings, **FAST)
+    rig.run("scenario", node_command("wipe_scenario", scene_file=scene.surroundings, press_depth=DEPTH))
     rig.bring_home()
     still = time.monotonic()
     rig.wait_for("IDLE", 30)
@@ -52,7 +50,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     rig.run("window", node_command("window_source", window_file=scene.window))
     rig.wait_until(lambda: rig.node.count_publishers("/window") == 1)
     rig.refused("safety_monitor does not run")
-    rig.run("safety", node_command("safety_monitor", **FAST))
+    rig.run("safety", node_command("safety_monitor"))
     rig.wait_until(lambda: rig.node.count_publishers(STOP_TOPIC) >= 2)                  # the operator's and the monitor's
     rig.refused("is not in MoveIt's scene")
     rig.run("objects", node_command("scene_objects", scene_file=scene.surroundings))
@@ -90,7 +88,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     rig.start()
     rig.wait_for(WAIT_CONFIRM, 60)
     rig.start()
-    rig.wait_for("LANE: 0", 60)
+    rig.wait_for("LANE: 0", 150)
     time.sleep(1.5)
     t = time.monotonic()
     took.append(rig.stopped_after("stop in a lane"))
@@ -111,7 +109,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     assert np.all(sideways[way @ window.normal < 0.018] < 0.001) and np.diff(gaps(t))[:10].min() > -1e-4
 
     # --- and this run goes on to its end
-    rig.wait_for("DONE", 150)
+    rig.wait_for("DONE", 300)
     assert np.abs(rig.q - HOME).max() < 0.011
     states = [s for _, s in rig.states]
     last = states[len(states) - 1 - states[::-1].index("PLANNING"):]

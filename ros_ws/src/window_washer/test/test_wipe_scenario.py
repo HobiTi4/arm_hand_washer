@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -162,6 +163,7 @@ def make(monkeypatch):
         return PLANS[key]
     assert wipe_scenario.STAND_TIME > ZERO_TIME                                        # real waits only cost time here
     monkeypatch.setattr(wipe_scenario, "STAND_TIME", 0.2)
+    monkeypatch.setattr(wipe_scenario, "READ_TIME", 0.0)
     monkeypatch.setattr(wipe_scenario, "ArmExecutor", PretendArm)
     monkeypatch.setattr(wipe_scenario, "plan_wipe", quick)
 
@@ -193,7 +195,8 @@ def test_a_run_from_start_to_done(make):
     # whenever the arm stands within the run, the state says that it will move by itself
     zero, plan = "TRANSFER: zeroing the force, the arm will move by itself", "TRANSFER: planning, the arm will move by itself"
     order = [s for i in range(2) for s in (plan, "TRANSFER", zero, f"LANE: {i}")]
-    assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", zero, *order, plan, "TRANSFER", "DONE"]
+    assert [s for s in o.states if not s.startswith("WAIT")] == ["IDLE", "PLANNING", "TRANSFER: the arm will move by itself", zero,
+                                                                    *order, plan, "TRANSFER", "DONE"]
     assert [m.split()[0] for m in arm.motions] == ["transfer", "lane", "transfer", "lane", "transfer"]
     assert np.allclose(arm.q, o.scenario.home_q)
     # the force is zeroed before the first motion and at the approach pose of every lane, after the arm has stood still
@@ -222,8 +225,8 @@ def test_dry_run_stops_in_the_corners_until_the_next_start(make):
     assert len(arm.motions) == 5
 
 
-@pytest.mark.parametrize("leave", ["stop", "reset", "window"])
-def test_leaving_a_corner_without_a_start(make, leave):
+@pytest.mark.parametrize("leave", ["stop", "reset", "window", "pushed", "silent"])
+def test_leaving_a_corner_without_a_start(make, monkeypatch, leave):
     o = ready(make("stop_at_corners:=true"))
     o.start("WAIT_CONFIRM")
     o.start("MEASURE: TOP LEFT")
@@ -233,6 +236,16 @@ def test_leaving_a_corner_without_a_start(make, leave):
     elif leave == "window":
         o.publish_window(MOVED)
         o.until(lambda: o.states[-1] == "STOPPED: /window changed during the run", 0.5)
+    elif leave == "pushed":                                                            # somebody leans on the arm, or it creeps
+        o.scenario.arm.q = o.scenario.arm.q + 0.004
+        time.sleep(0.1)
+        assert o.states[-1].startswith("MEASURE")
+        o.scenario.arm.q = o.scenario.arm.q + 0.004
+        o.until(lambda: o.states[-1] == "STOPPED: the arm moved while it had to stand still", 0.5)
+    elif leave == "silent":
+        monkeypatch.setattr(o.scenario.arm, "_joints", (time.monotonic(), o.scenario.arm.q))
+        monkeypatch.setattr(o.scenario.arm, "current_q", lambda stalled=0.0: ArmExecutor.current_q(o.scenario.arm, stalled))
+        o.until(lambda: o.states[-1].startswith("STOPPED: no joint states for"), 1.0)
     ok, message = o.call(RESET_SERVICE)
     assert ok and o.states[-1] == "IDLE" and not o.scenario.worker.is_alive(), message
     time.sleep(0.4)
@@ -292,6 +305,64 @@ def test_refused_while_it_runs_and_after_a_stop(make):
     assert o.scenario.arm.motions == motions                                           # neither the stop nor the reset moves it
     o.start("WAIT_CONFIRM")
     assert o.call(RESET_SERVICE)[0] and o.states[-1] == "IDLE"                         # the operator does not want this plan
+
+
+@pytest.mark.parametrize("state", ["WAIT_CONFIRM", "MEASURE"])
+def test_a_second_start_is_refused_and_never_runs_later(make, monkeypatch, state):
+    """The operator calls twice, and the first call is refused after a while: nothing may move after that answer."""
+    o = ready(make("stop_at_corners:=true"))
+    o.start("WAIT_CONFIRM")
+    if state == "MEASURE":
+        o.start("MEASURE")
+    before, motions = list(o.states), list(o.scenario.arm.motions)
+
+    def slow(searching):
+        time.sleep(0.5)
+        monkeypatch.setattr(o.scenario, "check_parts", lambda searching: None)         # the next one would be accepted
+        raise ArmError("part missing")
+    monkeypatch.setattr(o.scenario, "check_parts", slow)
+    first = o.calls[START_SERVICE].call_async(Trigger.Request())
+    time.sleep(0.2)
+    t = time.monotonic()
+    others = [o.calls[START_SERVICE].call_async(Trigger.Request()) for _ in range(3)]
+    o.until(lambda: all(c.done() for c in others))
+    assert time.monotonic() - t < 0.25 and not first.done()
+    assert {(c.result().success, c.result().message) for c in others} == {(False, "NOT started: another start is being handled")}
+    o.until(first.done)
+    assert first.result().message == "NOT started: part missing"
+    time.sleep(0.5)
+    assert (o.states, o.scenario.arm.motions) == (before, motions)
+
+
+def test_a_start_counts_only_after_the_time_to_read(make, monkeypatch):
+    o = make("stop_at_corners:=true")
+    monkeypatch.setattr(wipe_scenario, "READ_TIME", 1.0)
+    ready(o)
+    for state, reason in (("WAIT_CONFIRM", "read the plan first"), ("MEASURE: TOP LEFT", "look at the arm first"),
+                          ("MEASURE: BOTTOM LEFT", "look at the arm first")):
+        o.start(state)
+        t = time.monotonic()
+        o.refused(reason)
+        time.sleep(max(0.0, t + 0.8 - time.monotonic()))
+        o.refused(reason)
+        time.sleep(0.4)
+
+
+@pytest.mark.parametrize("depth, refused", [(-0.0001, True), (-0.0099, True), (-0.01, False)])
+def test_a_dry_run_that_may_touch_is_neither(make, depth, refused):
+    o = ready(make(f"press_depth:={depth}"))
+    o.start("STOPPED" if refused else "WAIT_CONFIRM")
+    if refused:
+        assert "the blade may touch the window" in o.states[-1] and not any(s.startswith("WAIT") for s in o.states)
+
+
+def test_the_press_depth_is_the_one_of_the_plan(make):
+    o = ready(make())
+    o.start("WAIT_CONFIRM")
+    o.scenario.set_parameters([Parameter("press_depth", value=0.005)])
+    o.refused("press_depth is now 0.005, the plan was made for -0.05")
+    assert o.call(RESET_SERVICE)[0]
+    o.start("WAIT_CONFIRM: press_depth=0.0050")
 
 
 def test_a_plan_that_is_not_safe_is_never_offered(make):
