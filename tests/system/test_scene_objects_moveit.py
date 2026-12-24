@@ -148,6 +148,7 @@ def test_scene_objects_block_the_arm(ros, moveit, out_dir, tmp_path, request):
     node; and the same after move_group restarts."""
     from moveit_msgs.msg import PlanningSceneComponents, RobotState
     from moveit_msgs.srv import GetPlanningScene, GetStateValidity
+    from rcl_interfaces.srv import GetParameters
     from window_washer_msgs.msg import Window as WindowMsg
 
     from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, to_msg
@@ -209,6 +210,10 @@ def test_scene_objects_block_the_arm(ros, moveit, out_dir, tmp_path, request):
                 assert not res.valid and pairs and all(any(h in pair for h in hit) for pair in pairs), (name, sorted(pairs))
 
     try:
+        assert get_scene.wait_for_service(timeout_sec=120), "move_group did not come up"
+        planner = GetParameters.Request(names=["ompl.xarm7.longest_valid_segment_fraction"])       # tool.planner_setting
+        parameters = node.create_client(GetParameters, "/move_group/get_parameters")
+        assert call(node, parameters, planner).values[0].double_value == 0.001
         for kind in ("window", "board"):
             window_pub.publish(to_msg(Window.from_yaml(SCENE[kind].window)))
             check_objects(SCENE[kind])
