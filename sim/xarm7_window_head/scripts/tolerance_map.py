@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """How wrong may the measured surface be? Plan on a wrong window, wipe the true one, look at the force.
 
-    python3 tolerance_map.py /tmp/tolerance        # 324 runs in 2 processes of 250 MB: about an hour
+    python3 tolerance_map.py /tmp/tolerance        # ~450 runs in 2 processes of 250 MB: over an hour
 
 Every case is a complete run without ROS: the true scene comes from make_scene, the measured window is the truth plus an
 error (window_error.apply_error), plan_wipe plans on the measured window (collisions checked against the measured
 surroundings and the stand with its margin, as MoveIt does), and arm_sim.ArmSim wipes every lane in the true scene.
 Writes runs.csv (one line per case; a second start goes on where the first one stopped) and tolerance_map.png, and prints
 the table for the operator.
+
+The rule for the operator needs no stiffness (rule_press): press the blade on a scale until it shows 3 kg, D is how far it
+gave way. The depth behind the real surface, press_depth + error, must stay within D. It is checked here for blades from
+2000 to 8000 N/m: scale_deflection simulates the scale, rule_cases are the wipes that follow the rule.
 
 Sign of the error along the normal: + = the real surface is closer to the robot than measured, the blade presses harder.
 """
@@ -35,7 +39,7 @@ from window_washer.arm_sim import ArmSim  # noqa: E402
 from window_washer.kinematics import ArmKinematics  # noqa: E402
 from window_washer.lane_planner import plan_wipe  # noqa: E402
 from window_washer.scene_objects import STAND_MARGIN  # noqa: E402
-from window_washer.strokes import BLADE_LENGTH  # noqa: E402
+from window_washer.strokes import BLADE_LENGTH, tcp_rotation  # noqa: E402
 from window_washer.window import Window, quat_xyzw_from_matrix  # noqa: E402
 from window_washer.window_error import apply_error  # noqa: E402
 
@@ -51,6 +55,9 @@ TILTS = (-0.8, -0.4, -0.2, -0.1, 0.1, 0.2, 0.4, 0.8)        # [deg]
 SHIFTS = [("right", s) for s in (-25, -15, 15, 25)] + [("up", s) for s in (-8, -6, -4, -2, 2, 4, 6, 8)]
 STIFFNESS = 4000                         # [N/m] of the blade: assumed in generate.py, never measured
 RUBBER = ("glass", "tool_rubber")
+SCALE_FORCE = 3 * 9.81                   # [N] on the scale: below MAX_FORCE, and what the blade gives way then is D
+RESERVE = 1.0                            # [mm] for reading the ruler and the scale
+RULE_STIFFNESS = range(2000, 8001, 1000)
 
 
 @dataclass(frozen=True)
@@ -67,16 +74,14 @@ class Case:
 
 @dataclass(frozen=True)
 class Result:
-    """Forces [N] on the true surface. mean, low, touching, band: between press_start and press_end of all lanes."""
+    """Forces [N] on the true surface. mean, low, touching: between press_start and press_end of all lanes."""
     mean: float
     low: float                           # smallest
     peak: float                          # largest, approach and retract included
     touching: float                      # share of the time with contact
-    band: float                          # share of the time within BAND
     reached: float                       # share of the lanes' area where the blade edge gets to the surface
     shallowest: float                    # planned depth of the blade edge behind the true surface [mm], over both ends
     deepest: float
-    coverage: float                      # of the plan
     hits: str                            # contacts of anything but the rubber on the surface
 
 
@@ -93,6 +98,46 @@ def cases():
     for i in range(48):
         normal, lean, turn = np.round(rng.uniform((-3, -0.3, -0.3), (3, 0.3, 0.3)), 2)
         yield Case(both[i % 2], DEPTHS[i // 2 % 6], float(normal), float(lean), float(turn))
+
+
+def scale_deflection(stiffness):
+    """D [mm]: how far the blade gives way when it is pressed straight onto a flat surface with SCALE_FORCE."""
+    depth = np.arange(-2.0, 14.1, 0.5)
+    with tempfile.TemporaryDirectory() as folder:
+        paths = make_scene(folder, distance=DISTANCE)
+        window, arm = Window.from_yaml(paths.window), ArmKinematics(simlib.TOOL_XML)
+        q, ok = arm.ik(np.tile(simlib.WORK_Q, (len(depth), 1)), window.position - depth[:, None] / 1e3 * window.normal,
+                       tcp_rotation(window), iters=200)
+        assert ok.all()
+        sim = ArmSim(paths.mjcf, q[0])
+    sim.m.joint("blade_compliance").stiffness[:] = stiffness
+    t = (depth - depth[0]) / 5                              # 5 mm/s
+    motion = sim.start(t, q)
+    while sim.surface_force() < SCALE_FORCE:
+        assert not motion.result, f"{SCALE_FORCE:.0f} N not reached"
+        sim.step()
+    return float(np.interp(motion.t, t, depth))
+
+
+def rule_press(deflection, error):
+    """press_depth [mm] by the rule: press_depth + error <= D - RESERVE, at most the deepest of DEPTHS, in steps of 0.5 mm.
+    None (do not touch) if it is not more than the error: the blade would lose the surface."""
+    press = min(math.floor(2 * (deflection - error - RESERVE)) / 2, DEPTHS[-1])
+    return press if press > error else None
+
+
+def rule_cases(deflections):
+    """{(stiffness, error): the runs that follow the rule} for D of every stiffness as read from a ruler (0.5 mm): the real
+    surface closer or farther by the error, turned by it, and closer with the reserve already used up."""
+    found = {}
+    width = make_size("window")[0]
+    for (stiffness, d), error in itertools.product(deflections.items(), range(6)):
+        press = rule_press(round(2 * d) / 2, error)
+        if press:
+            turn = round(math.degrees(math.asin(error / 500 / width)), 3)
+            found[stiffness, error] = [Case("window", press, stiffness=stiffness, **e) for e in (
+                dict(normal=error), dict(normal=-error), dict(turn=turn), dict(normal=error + RESERVE))]
+    return found
 
 
 def measured_window(true, case):
@@ -132,8 +177,7 @@ def run(case, **scene):
             peak = max(peak, highest)
             depths.append(edge_depth(arm, lane.q[lane.wiping], true))
     f, depth = np.concatenate(wiping_force), np.concatenate(depths)
-    numbers = (f.mean(), f.min(), peak, np.mean(f > 0), np.mean((f >= BAND[0]) & (f <= BAND[1])), np.mean(depth > 0),
-               depth.min() * 1e3, depth.max() * 1e3, plan.coverage)
+    numbers = (f.mean(), f.min(), peak, np.mean(f > 0), np.mean(depth > 0), depth.min() * 1e3, depth.max() * 1e3)
     return Result(*(round(float(x), 4) for x in numbers), " ".join(sorted("+".join(h) for h in hits)))
 
 
@@ -195,8 +239,8 @@ def wipe(scene_xml, lane, stiffness=STIFFNESS):
 
 # ---- all cases, table, picture
 
-def sweep(path):
-    """{Case: Result} of all cases; those already in the file are not run again."""
+def sweep(path, wanted):
+    """{Case: Result} of the wanted cases; those already in the file are not run again."""
     types = [str if f.type is str else float for f in (*fields(Case), *fields(Result))]
     n, done = len(fields(Case)), {}
     if path.exists():
@@ -204,7 +248,7 @@ def sweep(path):
             for row in list(csv.reader(f))[1:]:
                 v = [t(x) for t, x in zip(types, row, strict=True)]
                 done[Case(*v[:n])] = Result(*v[n:])
-    wanted = list(dict.fromkeys(cases()))
+    wanted = list(dict.fromkeys(wanted))
     todo = [c for c in wanted if c not in done]
     with path.open("a", newline="") as f, multiprocessing.Pool(PROCESSES, maxtasksperchild=1) as pool:
         out = csv.writer(f)
@@ -227,24 +271,25 @@ def by_true_depth(runs, stiffness=STIFFNESS):
     the force depends on press + error, not on how the two add up."""
     worst = {}
     for c, r in runs.items():
-        if c == Case(c.kind, c.press, normal=c.normal, stiffness=stiffness):
+        if c == Case(c.kind, c.press, normal=c.normal, stiffness=stiffness) and float(c.press).is_integer():
             o = worst.setdefault(round(c.press + c.normal), r)
             worst[round(c.press + c.normal)] = Result(*(f(getattr(o, n), getattr(r, n)) for n, f in dict(
-                mean=max, low=min, peak=max, touching=min, band=min, reached=min, shallowest=min, deepest=max, coverage=min,
-                hits=max).items()))
+                mean=max, low=min, peak=max, touching=min, reached=min, shallowest=min, deepest=max, hits=max).items()))
     return worst
 
 
 def operator_table(runs, stiffness=STIFFNESS):
     """Rows (error, press, low, peak, allowed): for a surface that is measured wrong by at most `error` [mm] anywhere, the
-    press depths [mm] that wipe everywhere and stay below MAX_FORCE; of these `press` comes closest to the middle of BAND,
-    and the force is then between low and peak [N]. press is None if there is no such depth."""
+    press depths [mm] that wipe everywhere and stay below MAX_FORCE. `press` is the one of them that comes closest to the
+    middle of BAND and stays below MAX_FORCE even if the error is RESERVE larger; the force is then between low and peak [N].
+    press is None if there is no such depth."""
     at, rows = by_true_depth(runs, stiffness), []
     for error in range(max(OFFSETS) + 1):
         ok = lambda r: r.reached == 1 and r.low > 0 and r.peak <= MAX_FORCE and not r.hits
         allowed = [d for d in DEPTHS if all(ok(at[x]) for x in range(d - error, d + error + 1))]
-        press = min(allowed, key=lambda d: abs(at[d].mean - sum(BAND) / 2), default=None)
-        rows.append((error, press, *((at[press - error].low, at[press + error].peak) if allowed else (None, None)), allowed))
+        spare = [d for d in allowed if d + error + RESERVE in at and at[d + error + RESERVE].peak <= MAX_FORCE]
+        press = min(spare, key=lambda d: abs(at[d].mean - sum(BAND) / 2), default=None)
+        rows.append((error, press, *((at[press - error].low, at[press + error].peak) if press else (None, None)), allowed))
     return rows
 
 
@@ -265,7 +310,8 @@ def print_tables(runs):
             print(f"| {error} | {press} | {low:.0f}-{peak:.0f} | {allowed[0]}-{allowed[-1]} |" if press else f"| {error} | none | | |")
     size = {k: make_size(k) for k in ("window", "board")}
     at, wrong = by_true_depth(runs), []
-    same = [abs(r.mean - at[c.press + c.normal].mean) for c, r in runs.items() if c == Case(c.kind, c.press, normal=c.normal)]
+    same = [abs(r.mean - at[c.press + c.normal].mean) for c, r in runs.items()
+            if c == Case(c.kind, c.press, normal=c.normal) and c.press + c.normal in at]
     print(f"\nruns with the same press + error differ by at most {max(same):.2f} N")
     for c, r in runs.items():                               # does one number, the error at the worst corner, say it all?
         e = plane_error(c, *size[c.kind])
@@ -278,6 +324,23 @@ def print_tables(runs):
         if r.hits or c.right or c.up:
             print(f"  {c.kind}, press {c.press:g}, normal {c.normal:+g} mm, lean {c.lean:+g}, turn {c.turn:+g} deg, right {c.right:+g}, "
                   f"up {c.up:+g} mm: {r.hits or 'nothing touched'}")
+
+
+def print_rule(runs, deflections):
+    found = rule_cases(deflections)
+    print("\npress_depth by the rule (force: as measured; with the error 1 mm larger)\n| blade, N/m | D, mm |",
+          " | ".join(f"error {e} mm" for e in range(6)), "|\n|---|---|" + "---|" * 6)
+    for stiffness, d in deflections.items():
+        cells = []
+        for error in range(6):
+            r = [runs[c] for c in found.get((stiffness, error), ())]
+            cells.append(f"{found[stiffness, error][0].press:g} ({min(x.low for x in r[:3]):.0f}-{max(x.peak for x in r[:3]):.0f}; "
+                         f"{r[3].peak:.0f} N)" if r else "-")
+        print(f"| {stiffness} | {d:.1f} |", " | ".join(cells), "|")
+    all_runs = [runs[c] for group in found.values() for c in group]
+    inside = [runs[c] for group in found.values() for c in group[:3]]
+    print(f"{len(all_runs)} runs by the rule: at most {max(r.peak for r in all_runs):.1f} N, contact during at least "
+          f"{100 * min(r.touching for r in inside):.0f} % of the time, hits {sorted({r.hits for r in all_runs} - {''}) or 'none'}")
 
 
 def make_size(kind):
@@ -360,8 +423,10 @@ def main():
         sys.exit("usage: tolerance_map.py OUT_DIR")
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    runs = sweep(out / "runs.csv")
+    deflections = {k: scale_deflection(k) for k in RULE_STIFFNESS}
+    runs = sweep(out / "runs.csv", [*cases(), *itertools.chain(*rule_cases(deflections).values())])
     print_tables(runs)
+    print_rule(runs, deflections)
     plot(out / "tolerance_map.png", runs)
 
 

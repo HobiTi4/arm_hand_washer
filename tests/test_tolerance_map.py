@@ -86,15 +86,37 @@ def linear_runs(newton_per_mm, stiffness=tm.STIFFNESS):
     for press, e in product(tm.DEPTHS, tm.OFFSETS):
         x = max(press + e, 0)
         f = newton_per_mm * x
-        runs[Case("window", press, normal=e, stiffness=stiffness)] = Result(f, f, f, x > 0, 0, x > 0, x, x, 1, "")
+        runs[Case("window", press, normal=e, stiffness=stiffness)] = Result(f, f, f, x > 0, x > 0, x, x, "")
     return runs
 
 
 def test_operator_table_keeps_the_force_between_contact_and_the_limit():
     rows = tm.operator_table(linear_runs(4.0))              # 35 N at 8.75 mm
-    assert [r[:4] for r in rows[:4]] == [(0, 5, 20, 20), (1, 5, 16, 24), (2, 5, 12, 28), (3, 5, 8, 32)]
+    # 3 mm: not 5 mm, which has no millimetre to spare
+    assert [r[:4] for r in rows[:4]] == [(0, 5, 20, 20), (1, 5, 16, 24), (2, 5, 12, 28), (3, 4, 4, 28)]
     assert [r[4] for r in rows[:5]] == [[1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6], [3, 4, 5, 6], [4, 5], []]
     assert all(r[1] is None for r in rows[4:])
+
+
+def test_scale_deflection_is_that_of_the_blade_spring():
+    # 3 kg on 5000 N/m: 5.9 mm, and a little for the rubber and the arm
+    assert 5.8 < tm.scale_deflection(5000) < 6.3
+
+
+def test_rule_keeps_press_and_error_within_the_deflection():
+    assert [tm.rule_press(7.5, e) for e in range(6)] == [6, 5.5, 4.5, 3.5, None, None]
+    assert [tm.rule_press(3.8, e) for e in range(3)] == [2.5, 1.5, None]
+    for d, e in product(np.arange(2, 13, 0.1), np.arange(0, 6, 0.1)):
+        press = tm.rule_press(d, e)
+        assert press is None or e < press <= 6 and press + e <= d - 1 + 1e-9
+
+
+def test_rule_cases_use_up_the_error_and_the_reserve():
+    found = tm.rule_cases({4000: 7.54})
+    assert sorted(found) == [(4000, 0), (4000, 1), (4000, 2), (4000, 3)]
+    closer, farther, turned, spent = found[4000, 2]
+    assert (closer.press, closer.normal, farther.normal, spent.normal) == (4.5, 2, -2, 3)
+    assert tm.plane_error(turned, *tm.make_size("window")) == pytest.approx(2, abs=0.01)
 
 
 def test_depth_at_a_force():
@@ -105,5 +127,5 @@ def test_depth_at_a_force():
 def test_operator_table_refuses_a_stiff_blade_and_hits():
     assert [r[4] for r in tm.operator_table(linear_runs(8.0, 8000), 8000)[:3]] == [[1, 2, 3, 4], [2, 3], []]
     runs = linear_runs(4.0)
-    runs[Case("window", 6, normal=1)] = Result(28, 28, 28, 1, 0, 1, 7, 7, 1, "frame_top+tool_rubber")
+    runs[Case("window", 6, normal=1)] = Result(28, 28, 28, 1, 1, 7, 7, "frame_top+tool_rubber")
     assert tm.operator_table(runs)[2][4] == [3, 4]          # 7 mm behind the surface touches the frame
