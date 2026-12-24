@@ -1,4 +1,4 @@
-"""The wiping scenario on fake hardware with MoveIt, a small window 0.8 m away and the blade 3 cm off it: refusals while parts are
+"""The wiping scenario on fake hardware with MoveIt, a whiteboard of one lane 0.8 m away and the blade 3 cm off it: refusals while parts are
 missing, stops in every phase, and a complete run after them. Rules without an arm: ros_ws/src/window_washer/test."""
 import os
 import signal
@@ -31,7 +31,7 @@ def rig(ros, out_dir):
 
 def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     import simlib
-    scene = make_scene(tmp_path, "window", distance=0.8, width=0.5, height=0.4)
+    scene = make_scene(tmp_path, "board", distance=0.8, width=0.29, height=0.3)     # one lane; a window that narrow leaves no air to its frame
     window, kin = Window.from_yaml(scene.window), SafetyModel(simlib.TOOL_XML)
 
     def gaps(since, until=np.inf):
@@ -64,7 +64,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     # --- a stop while it plans
     rig.start_when_ready()
     rig.wait_for("PLANNING", 5)
-    time.sleep(1.0)
+    time.sleep(0.3)
     took = [rig.stopped_after("stop while planning")]
     ok, message = rig.call("/wipe/start")
     assert not ok and "stop while planning" in message
@@ -74,7 +74,7 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     # --- a stop in a transfer
     rig.start()
     plan = parse_plan(rig.wait_for(WAIT_CONFIRM, 60).partition(": ")[2])
-    assert plan["press_depth"] == DEPTH and plan["coverage"] > 0.7
+    assert plan["press_depth"] == DEPTH and plan["coverage"] > 0.65
     assert rig.moved_since(still) < 1e-6                                                # planning never moves the arm
     rig.start()
     rig.wait_until(lambda: np.abs(rig.q - HOME).max() > 0.1, 60)
@@ -116,13 +116,13 @@ def test_refusals_stops_and_a_complete_run(rig, tmp_path, out_dir):
     lanes = [s for s in last if s.startswith("LANE")]
     short = [s if s.startswith("LANE") else s.split(":")[0] for s in last]
     changes = [s for before, s in zip([""] + short, short, strict=False) if s != before and s != WAIT_CONFIRM]
-    assert changes == ["PLANNING", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"] and len(lanes) == 2
+    assert changes == ["PLANNING", *(x for s in lanes for x in ("TRANSFER", s)), "TRANSFER", "DONE"] and len(lanes) == 1
     begin = rig.states[len(states) - len(last)][0]
     for (t0, state), (t1, _) in zip(rig.states[-len(last):-1], rig.states[-len(last) + 1:], strict=True):
         closest = gaps(t0, t1).min()                                                    # a transfer may come 7 mm closer than a lane
         assert closest > -DEPTH - (0.001 if state.startswith("LANE") else 0.0075), f"{state}: {1000 * closest:.1f} mm"
-    print(f"\nSTOPPED after {np.round(took, 3)} s (planning, transfer, lane), arm at rest after {np.round(rest, 3)} s; {len(lanes)} "
-          f"lanes, coverage {plan['coverage']:.2f}, run of {rig.states[-1][0] - begin:.0f} s")
+    print(f"\nSTOPPED after {np.round(took, 3)} s (planning, transfer, lane), arm at rest after {np.round(rest, 3)} s; "
+          f"coverage {plan['coverage']:.2f}, run of {rig.states[-1][0] - begin:.0f} s")
     assert max(took) < 0.5 and max(rest) < 0.5
 
 

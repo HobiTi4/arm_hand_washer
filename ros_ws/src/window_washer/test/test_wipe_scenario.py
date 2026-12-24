@@ -48,7 +48,7 @@ class PretendArm(ArmExecutor):
     def _check_scene(self, need_window=True):
         self.wait_ready(need_window=need_window)
 
-    def current_q(self, stalled=0.0):
+    def current_q(self):
         return self.q
 
     def are_valid(self, qs, need_window=True):
@@ -244,7 +244,7 @@ def test_leaving_a_corner_without_a_start(make, monkeypatch, leave):
         o.until(lambda: o.states[-1] == "STOPPED: the arm moved while it had to stand still", 0.5)
     elif leave == "silent":
         monkeypatch.setattr(o.scenario.arm, "_joints", (time.monotonic(), o.scenario.arm.q))
-        monkeypatch.setattr(o.scenario.arm, "current_q", lambda stalled=0.0: ArmExecutor.current_q(o.scenario.arm, stalled))
+        monkeypatch.setattr(o.scenario.arm, "current_q", lambda: ArmExecutor.current_q(o.scenario.arm))
         o.until(lambda: o.states[-1].startswith("STOPPED: no joint states for"), 1.0)
     ok, message = o.call(RESET_SERVICE)
     assert ok and o.states[-1] == "IDLE" and not o.scenario.worker.is_alive(), message
