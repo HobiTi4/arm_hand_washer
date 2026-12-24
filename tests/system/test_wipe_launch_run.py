@@ -14,7 +14,6 @@ import yaml
 from helpers import start, stop
 from window_washer.contact_force import JOINTS
 from window_washer.topics import JOINT_STATES_TOPIC, STOP_TOPIC, TRAJECTORY_ACTION
-from window_washer.window_msg import WINDOW_TOPIC
 
 POC = simlib.CONFIG.parents[1] / "window_washer" / "config" / "poc.yaml"
 
@@ -34,6 +33,7 @@ def test_a_run_comes_up_and_ends_when_safety_monitor_dies(ros, out_dir, arm):
     from rclpy.action import ActionClient
     from sensor_msgs.msg import JointState
     from trajectory_msgs.msg import JointTrajectoryPoint
+    from window_washer.window_msg import WINDOW_TOPIC
 
     here = Path(get_package_prefix("window_washer")) / "lib" / "window_washer"
     if not all((here / name).exists() for name in ("safety_monitor", "run_recorder")):
