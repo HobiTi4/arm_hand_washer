@@ -17,7 +17,7 @@ from ament_index_python.packages import get_package_prefix, get_package_share_di
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.logging import launch_config
+from launch.logging import get_logger, launch_config
 from launch_ros.actions import Node
 from rclpy.signals import SignalHandlerOptions
 
@@ -29,6 +29,9 @@ DRIVER_JOINT_STATES_TOPIC = "/xarm/joint_states"
 
 # A computer without free memory freezes, and the motion with it. MoveIt, RViz and our nodes take 1-1.5 GB.
 MIN_MEMORY = 2.0        # [GB]
+
+# To see an arm that already runs takes up to 3.3 s on a busy computer (measured): DDS announces itself only every 3 s
+DISCOVERY = 8.0         # [s]
 
 DESCRIPTION = get_package_share_directory("window_washer_description")
 CONFIG = os.path.join(get_package_share_directory("window_washer"), "config")
@@ -75,12 +78,13 @@ def available_memory():
 
 def arm_running():
     """Does an arm, simulated or real, already run where this launch would start (another terminal of the same container)? Both
-    would get the same goals. Takes 3 s: nodes find each other slowly on a busy computer."""
+    would get the same goals."""
+    get_logger("wipe").info(f"checking for {DISCOVERY:.0f} s that no other arm runs here ...")
     context = rclpy.Context()
     rclpy.init(context=context, signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("wipe_launch_check", context=context)
     try:
-        end = time.monotonic() + 3.0
+        end = time.monotonic() + DISCOVERY
         while time.monotonic() < end:
             if node.count_services(f"{TRAJECTORY_ACTION}/_action/send_goal") or node.count_publishers(JOINT_STATES_TOPIC):
                 return True

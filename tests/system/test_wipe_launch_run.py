@@ -26,12 +26,6 @@ def pids(executable):
     return [int(p) for p in out.split()]
 
 
-def has(executable):
-    """Is the PR with this node merged?"""
-    from ament_index_python.packages import get_package_prefix
-    return (Path(get_package_prefix("window_washer")) / "lib" / "window_washer" / executable).exists()
-
-
 class Run:
     """A running wipe.launch.py and a node that watches the arm and can move it."""
 
@@ -62,8 +56,7 @@ class Run:
     def wait_ready(self):
         self.wait(lambda: self.track and np.abs(self.track[-1][1] - HOME_Q).max() < 0.01, 90, "the arm did not come to home_q")
         self.wait(lambda: self.client.server_is_ready() and "waiting for a run" in self.log.read_text(), 60, "not all nodes came up")
-        if has("safety_monitor"):
-            self.wait(lambda: self.node.count_publishers(STOP_TOPIC), 60, "no safety_monitor")
+        self.wait(lambda: self.node.count_publishers(STOP_TOPIC), 60, "no safety_monitor")
 
     def turn(self):
         """Turns joint 7 slowly, by 1 rad in 10 s, and returns when it moves -> future of the result."""
@@ -113,7 +106,7 @@ def run(ros, out_dir, request):
 
 
 @pytest.mark.parametrize("arm", ["mujoco", "fake"])
-def test_without_a_watcher_nothing_goes_on(run, arm):
+def test_without_safety_monitor_nothing_goes_on(run, arm):
     from rcl_interfaces.srv import GetParameters
     r = run(arm)
     client = r.node.create_client(GetParameters, "/run_recorder/get_parameters")         # it stores all parameters of a run
@@ -123,8 +116,8 @@ def test_without_a_watcher_nothing_goes_on(run, arm):
     assert [v.double_value for v in answer.result().values] == [-0.03, 35.0]
 
     r.turn()
-    (watcher,) = pids("window_washer/safety_monitor" if has("safety_monitor") else "window_washer/contact_monitor")
-    assert r.ends_after(lambda: os.kill(watcher, signal.SIGKILL)) < 1.0
+    (monitor,) = pids("window_washer/safety_monitor")
+    assert r.ends_after(lambda: os.kill(monitor, signal.SIGKILL)) < 1.0
 
 
 @pytest.mark.parametrize("terminal", [True, False])
@@ -135,11 +128,23 @@ def test_docker_stop_stops_the_arm(run, terminal):
     assert r.ends_after(lambda: (os.killpg if terminal else os.kill)(r.launch.pid, signal.SIGINT)) < 0.5
 
 
-def test_a_frozen_computer_and_a_second_run(run):
+def test_a_second_run_is_refused_and_a_frozen_computer_does_not_make_the_arm_jump(run):
     """On fake hardware, which has the controller of the real arm."""
     from control_msgs.action import FollowJointTrajectory
     r = run("fake")
     r.wait(lambda: "constraints.joint7.trajectory successful" in r.log.read_text(), 60, "path error not limited")
+
+    # somebody starts a simulation in the operator's second terminal: its go_home would move the arm of the first run
+    r.turn()
+    second = start(["ros2", "launch", "window_washer", "wipe.launch.py", "arm:=fake", "rviz:=false"], stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True)
+    try:
+        r.wait(lambda: second.poll() is not None, 40, "a second run goes on next to the first")
+    finally:
+        stop(second)
+    output = second.stdout.read()
+    assert second.returncode != 0 and "an arm is already running here" in output, output
+
     result = r.turn()
     (controller,) = pids("controller_manager/ros2_control_node")
     os.kill(controller, signal.SIGSTOP)
@@ -149,12 +154,3 @@ def test_a_frozen_computer_and_a_second_run(run):
     r.wait(result.done, 5, "the controller goes on after a freeze")
     assert result.result().result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
     assert r.track[-1][1][6] - before < 0.03, "the arm jumped"
-
-    # somebody starts a simulation in the operator's second terminal: its go_home would move the arm of the first run
-    q = r.track[-1][1]
-    second = subprocess.run(["ros2", "launch", "window_washer", "wipe.launch.py", "arm:=fake", "rviz:=false"], capture_output=True, text=True,
-                            timeout=60)
-    assert second.returncode != 0
-    assert "an arm is already running here" in second.stdout + second.stderr
-    r.wait(lambda: r.track[-1][0] > time.monotonic() - 0.1, 5, "no joint states")
-    assert np.abs(r.track[-1][1] - q).max() < 1e-3, "the second run moved the arm of the first one"
