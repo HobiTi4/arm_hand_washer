@@ -1,4 +1,4 @@
-"""sim_camera + perception: the arm goes through the view poses, /window_raw is the window of the scene. The clock of the joint
+"""sim_camera + perception + window_gate: the arm goes through the view poses, /window_raw and /window are the window of the scene. The clock of the joint
 states jumps by 3.2 s on the way, as the clock of a WSL machine does."""
 import os
 import subprocess
@@ -22,7 +22,7 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
     from window_washer.contact_force import JOINTS
     from window_washer.topics import PERCEPTION_RESET_SERVICE, WINDOW_RAW_TOPIC
     from window_washer.window import Window
-    from window_washer.window_msg import from_msg
+    from window_washer.window_msg import WINDOW_QOS, WINDOW_TOPIC, from_msg
     from window_washer_msgs.msg import Window as WindowMsg
 
     log = open(out_dir / "perception.log", "w+")
@@ -33,11 +33,13 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
              for a in (f"--{flag}", str(x))]
     procs = [start(cmd, stdout=log, stderr=subprocess.STDOUT, env=env) for cmd in (
         ["ros2", "run", "tf2_ros", "static_transform_publisher", *mount, "--frame-id", tool["camera_parent"], "--child-frame-id", "camera_link"],
-        ["ros2", "run", "window_washer", "sim_camera"], ["ros2", "run", "window_washer", "perception", *params])]
+        ["ros2", "run", "window_washer", "sim_camera"], ["ros2", "run", "window_washer", "perception", *params],
+        ["ros2", "run", "window_washer", "window_gate", "--ros-args", "--params-file", str(POC_FILE)])]
     node = ros.create_node("perception_test")
     joints = node.create_publisher(JointState, "/joint_states", 10)
-    got = []
+    got, final = [], []
     node.create_subscription(WindowMsg, WINDOW_RAW_TOPIC, got.append, 10)
+    node.create_subscription(WindowMsg, WINDOW_TOPIC, final.append, WINDOW_QOS)
     reset = node.create_client(Trigger, PERCEPTION_RESET_SERVICE)
     jump = 0.0                                                  # [s] of the clock
 
@@ -64,10 +66,10 @@ def test_window_raw_from_the_view_poses(ros, out_dir):
             jump = 3.2 if i % 2 == 0 else 0.0                   # forwards and backwards
             drive(lambda s, a=a, b=b: a + s * (b - a), 1.5)
             drive(lambda s, b=b: b, 30, until=lambda i=i: f" {i + 2} views" in text())
-        drive(lambda s: poses[-1], 20, until=lambda: len(got) >= 3)
-        assert len(got) >= 3, text()
+        drive(lambda s: poses[-1], 60, until=lambda: final)     # the gate needs 30 results
+        assert len(final) == 1, text()
         true = Window.from_yaml(WINDOW_SIM)
-        for msg in got:                                         # also those before the last pose
+        for msg in [*final, *got]:                              # also those before the last pose
             normal, along, angle, width, height = compare(from_msg(msg), true)
             assert normal < 1.0 and along < 1.5 and angle < 0.1 and max(abs(width), abs(height)) < 2.0
 
